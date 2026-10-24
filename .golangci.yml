@@ -1,6 +1,10 @@
 version: "2"
 run:
   issues-exit-code: 1
+  # This machine is shared by several agents: cap each run at one 4-CPU
+  # agent-lock slot, and queue behind a running instance instead of failing.
+  concurrency: 4
+  allow-serial-runners: true
 linters:
   default: none
   enable:
