@@ -51,8 +51,12 @@ linters:
     - usetesting
     - varnamelen
     - whitespace
-    - wsl
+    - wsl_v5
   settings:
+    wsl_v5:
+      allow-first-in-block: true
+      allow-whole-block: false
+      branch-max-lines: 2
     errcheck:
       check-type-assertions: true
     exhaustive:
@@ -144,7 +148,6 @@ formatters:
   enable:
     - gofmt
     - goimports
-  settings:
   exclusions:
     generated: lax
     paths:
