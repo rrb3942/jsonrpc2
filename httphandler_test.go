@@ -71,6 +71,7 @@ func TestHTTPHandler_ServeHTTP_SimpleRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	var rpcResp Response
+
 	err = json.Unmarshal(bodyBytes, &rpcResp)
 	require.NoError(t, err)
 
@@ -79,6 +80,7 @@ func TestHTTPHandler_ServeHTTP_SimpleRequest(t *testing.T) {
 	require.False(t, rpcResp.Result.IsZero())
 
 	var result string
+
 	err = rpcResp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, "pong", result)
@@ -106,6 +108,7 @@ func TestHTTPHandler_ServeHTTP_BatchRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	var rpcResps []Response
+
 	err = json.Unmarshal(bodyBytes, &rpcResps)
 	require.NoError(t, err)
 	require.Len(t, rpcResps, 2)
@@ -122,6 +125,7 @@ func TestHTTPHandler_ServeHTTP_BatchRequest(t *testing.T) {
 		switch idNum {
 		case "1": // ping response
 			var result string
+
 			err = rpcResp.Result.Unmarshal(&result)
 			require.NoError(t, err)
 			assert.Equal(t, "pong", result)
@@ -129,6 +133,7 @@ func TestHTTPHandler_ServeHTTP_BatchRequest(t *testing.T) {
 			foundPing = true
 		case "2": // echo response
 			var result []string
+
 			err = rpcResp.Result.Unmarshal(&result)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"hello"}, result)
@@ -198,6 +203,7 @@ func TestHTTPHandler_ServeHTTP_InvalidJSON(t *testing.T) {
 	require.NoError(t, err)
 
 	var rpcResp Response
+
 	err = json.Unmarshal(bodyBytes, &rpcResp)
 	require.NoError(t, err)
 
@@ -224,6 +230,7 @@ func TestHTTPHandler_ServeHTTP_HandlerError(t *testing.T) {
 	require.NoError(t, err)
 
 	var rpcResp Response
+
 	err = json.Unmarshal(bodyBytes, &rpcResp)
 	require.NoError(t, err)
 
@@ -313,12 +320,14 @@ func TestHTTPHandler_ServeHTTP_ContextPropagation(t *testing.T) {
 	require.NoError(t, err)
 
 	var rpcResp Response
+
 	err = json.Unmarshal(bodyBytes, &rpcResp)
 	require.NoError(t, err)
 
 	assert.True(t, rpcResp.Error.IsZero())
 
 	var result string
+
 	err = rpcResp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPost, result) // Handler should return the HTTP method from context
@@ -348,6 +357,7 @@ func TestHTTPHandler_ServeHTTP_DirectCall(t *testing.T) {
 	assert.Equal(t, "application/json", rr.Header().Get("Content-Type"))
 
 	var rpcResp Response
+
 	err := json.Unmarshal(rr.Body.Bytes(), &rpcResp)
 	require.NoError(t, err)
 
@@ -355,6 +365,7 @@ func TestHTTPHandler_ServeHTTP_DirectCall(t *testing.T) {
 	assert.True(t, rpcResp.Error.IsZero())
 
 	var result string
+
 	err = rpcResp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, "pong", result)
@@ -391,6 +402,7 @@ func TestHTTPHandler_ServeHTTP_NoBodyResponse(t *testing.T) {
 
 	// Expect `{"jsonrpc":"2.0","result":null,"id":1}`
 	var rpcResp Response
+
 	err = json.Unmarshal(bodyBytes, &rpcResp)
 	require.NoError(t, err, "Response body: %s", string(bodyBytes))
 
@@ -458,6 +470,7 @@ func TestHTTPHandler_ServeHTTP_MixedBatchResponse(t *testing.T) {
 
 	// Expecting a JSON array with a single response object
 	var rpcResps []Response
+
 	err = json.Unmarshal(bodyBytes, &rpcResps)
 	require.NoError(t, err, "Failed to unmarshal response: %s", string(bodyBytes))
 	require.Len(t, rpcResps, 1)
@@ -468,6 +481,7 @@ func TestHTTPHandler_ServeHTTP_MixedBatchResponse(t *testing.T) {
 	assert.True(t, rpcResp.Error.IsZero())
 
 	var result string
+
 	err = rpcResp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, "pong", result)
@@ -533,11 +547,13 @@ func TestHTTPHandler_ServeHTTP_CustomEncoderDecoder(t *testing.T) {
 	require.NoError(t, err)
 
 	var rpcResp Response
+
 	err = json.Unmarshal(bodyBytes, &rpcResp)
 	require.NoError(t, err)
 	assert.Equal(t, json.Number("1"), rpcResp.ID.value)
 
 	var result string
+
 	err = rpcResp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, "pong", result)

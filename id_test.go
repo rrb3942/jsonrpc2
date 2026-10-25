@@ -40,6 +40,7 @@ func TestNewID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got ID
+
 			switch v := tt.input.(type) {
 			case int64:
 				got = NewID(v)

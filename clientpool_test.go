@@ -171,6 +171,7 @@ func TestNewTransportClientPool(t *testing.T) {
 
 		pool, cleanup := setupTestPool(t, config, nil)
 		defer cleanup()
+
 		assert.Nil(t, pool.idle, "Idle timer should be nil when timeout is negative")
 		// Cannot directly access puddle config's MaxIdleTime after creation.
 		// assert.Equal(t, time.Duration(0), pool.pool.Config().MaxIdleTime, "Puddle MaxIdleTime should be 0")
@@ -183,9 +184,11 @@ func TestClientPool_Call_Success(t *testing.T) {
 	mockC := &mockPoolClient{
 		encodeFunc: func(_ context.Context, v any) error {
 			encodeCount.Add(1)
+
 			req, ok := v.(*Request)
 			require.True(t, ok, "Expected *Request type")
 			assert.Equal(t, "testMethod", req.Method)
+
 			return nil // Simulate successful encode
 		},
 		decodeFunc: func(_ context.Context, v any) error {
@@ -218,6 +221,7 @@ func TestClientPool_Call_Success(t *testing.T) {
 	assert.Equal(t, int64(1), id)
 
 	var result string
+
 	err = resp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, "success", result)
@@ -245,9 +249,11 @@ func TestClientPool_Call_RetryableError(t *testing.T) {
 		mockC := &mockPoolClient{
 			encodeFunc: func(_ context.Context, _ any) error {
 				encodeCount.Add(1)
+
 				if currentDial == 1 { // Fail encode on the first client
 					return retryableErr
 				}
+
 				return nil // Succeed encode on the second client
 			},
 			decodeFunc: func(_ context.Context, v any) error {
@@ -258,13 +264,16 @@ func TestClientPool_Call_RetryableError(t *testing.T) {
 				resp := NewResponseWithResult(int64(1), "success_after_retry") // Assuming ID 1
 				raw, err := json.Marshal(resp)
 				assert.NoError(t, err)
+
 				return json.Unmarshal(raw, v)
 			},
 			closeFunc: func() error {
 				if currentDial == 1 {
 					defer wg.Done()
 				}
+
 				closeCount.Add(1)
+
 				return nil
 			},
 		}
@@ -289,6 +298,7 @@ func TestClientPool_Call_RetryableError(t *testing.T) {
 	assert.EqualValues(t, 2, closeCount.Load(), "Close count should be 2 (first client encode and decoder destroyed)")
 
 	var result string
+
 	err = resp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, "success_after_retry", result)
@@ -322,11 +332,14 @@ func TestClientPool_Call_NonRetryableError(t *testing.T) {
 				// Should not be called
 				decodeCount.Add(1)
 				t.Error("Decode should not be called on non-retryable error")
+
 				return errors.New("decode should not be called")
 			},
 			closeFunc: func() error {
 				defer wg.Done()
+
 				closeCount.Add(1)
+
 				return nil
 			},
 		}
@@ -380,11 +393,14 @@ func TestClientPool_Call_RetriesExceeded(t *testing.T) {
 				// Should not be called
 				decodeCount.Add(1)
 				t.Error("Decode should not be called when encode fails")
+
 				return errors.New("decode should not be called")
 			},
 			closeFunc: func() error {
 				defer wg.Done()
+
 				closeCount.Add(1)
+
 				return nil
 			},
 		}
@@ -419,6 +435,7 @@ func TestClientPool_Notify_Success(t *testing.T) {
 	mockC := &mockPoolClient{
 		encodeFunc: func(_ context.Context, v any) error {
 			encodeCount.Add(1)
+
 			_, ok := v.(*Notification)
 			require.True(t, ok, "Expected *Notification type")
 			// Note: ClientPool calls client.Notify which calls client.call with isNotify=true.
@@ -429,6 +446,7 @@ func TestClientPool_Notify_Success(t *testing.T) {
 			// Should not be called for Notify
 			decodeCount.Add(1)
 			t.Error("Decode should not be called for Notify")
+
 			return errors.New("decode should not be called for Notify")
 		},
 	}
@@ -467,22 +485,27 @@ func TestClientPool_Notify_RetryableError(t *testing.T) {
 		mockC := &mockPoolClient{
 			encodeFunc: func(_ context.Context, _ any) error {
 				encodeCount.Add(1)
+
 				if currentDial == 1 {
 					return retryableErr // Fail encode first time
 				}
+
 				return nil // Succeed encode second time
 			},
 			decodeFunc: func(_ context.Context, _ any) error {
 				// Should not be called for Notify
 				decodeCount.Add(1)
 				t.Error("Decode should not be called for Notify")
+
 				return errors.New("decode should not be called for Notify")
 			},
 			closeFunc: func() error {
 				if currentDial == 1 {
 					defer wg.Done()
 				}
+
 				closeCount.Add(1)
+
 				return nil
 			},
 		}
@@ -522,6 +545,7 @@ func TestClientPool_Notify_RetriesExceeded(t *testing.T) {
 				// Should not be called for Notify
 				decodeCount.Add(1)
 				t.Error("Decode should not be called for Notify")
+
 				return errors.New("decode should not be called for Notify")
 			},
 		}
@@ -588,6 +612,7 @@ func TestClientPool_ContextCancel_DuringCall(t *testing.T) {
 	mockC := &mockPoolClient{
 		encodeFunc: func(ctx context.Context, _ any) error {
 			close(encodeStarted)
+
 			select {
 			case <-ctx.Done():
 				close(encodeCtxDone)
@@ -820,7 +845,9 @@ func TestClientPool_Close(t *testing.T) {
 		mockC := &mockPoolClient{
 			closeFunc: func() error {
 				defer wg.Done()
+
 				closeCount.Add(1)
+
 				return nil
 			},
 		}
@@ -893,7 +920,9 @@ func TestClientPool_Reset(t *testing.T) {
 						wg2.Done()
 					}
 				}()
+
 				closeCount.Add(1)
+
 				return nil
 			},
 		}
@@ -949,15 +978,19 @@ func TestClientPool_CallBatch(t *testing.T) {
 	mockC := &mockPoolClient{
 		encodeFunc: func(_ context.Context, v any) error {
 			encodeCount.Add(1)
+
 			_, ok := v.(Batch[*Request])
 			require.True(t, ok, "Expected Batch[*Request] type")
+
 			return nil
 		},
 		decodeFunc: func(_ context.Context, v any) error {
 			decodeCount.Add(1)
+
 			respBatch := NewBatch[*Response](0) // Dummy empty batch response
 			raw, err := json.Marshal(respBatch)
 			assert.NoError(t, err)
+
 			return json.Unmarshal(raw, v)
 		},
 	}
@@ -983,15 +1016,19 @@ func TestClientPool_CallRaw(t *testing.T) {
 	mockC := &mockPoolClient{
 		encodeFunc: func(_ context.Context, v any) error {
 			encodeCount.Add(1)
+
 			_, ok := v.(json.RawMessage) // Raw calls pass json.RawMessage
 			require.True(t, ok, "Expected json.RawMessage type")
+
 			return nil
 		},
 		decodeFunc: func(_ context.Context, v any) error {
 			decodeCount.Add(1)
+
 			respObj := NewResponseWithResult("rawID", "raw_ok")
 			raw, err := json.Marshal(respObj)
 			assert.NoError(t, err)
+
 			return json.Unmarshal(raw, v)
 		},
 	}
@@ -1016,6 +1053,7 @@ func TestClientPool_CallWithTimeout(t *testing.T) {
 	mockC := &mockPoolClient{
 		encodeFunc: func(ctx context.Context, _ any) error {
 			close(encodeStarted)
+
 			select {
 			case <-ctx.Done(): // Wait for timeout
 				return ctx.Err()

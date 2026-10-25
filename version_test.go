@@ -88,6 +88,7 @@ func TestVersion_UnmarshalJSON(t *testing.T) {
 			t.Parallel()
 
 			var v Version
+
 			err := json.Unmarshal([]byte(tc.input), &v)
 
 			if tc.expectErr {
@@ -131,6 +132,7 @@ func TestVersion_MarshalJSON(t *testing.T) {
 
 	// Test marshalling a zero value (should still marshal correctly as per MarshalJSON implementation)
 	var zeroV Version
+
 	bZero, errZero := json.Marshal(zeroV)
 	require.NoError(t, errZero, "Marshal zero value should succeed")
 	assert.JSONEq(t, `"2.0"`, string(bZero), "Marshalled zero value JSON should be '\"2.0\"'")

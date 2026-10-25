@@ -184,7 +184,6 @@ func (rp *RPCServer) handleRequest(ctx context.Context, rpc json.RawMessage) (re
 	var req Request
 
 	err := rp.decoder.Unmarshal(rpc, &req)
-
 	if err != nil {
 		rp.Callbacks.runOnDecodingError(ctx, rpc, err)
 
@@ -246,7 +245,6 @@ func (rp *RPCServer) runRequests(ctx context.Context, raw json.RawMessage, from 
 
 	// Split into individual objects
 	err := rp.decoder.Unmarshal(raw, &objs)
-
 	if err != nil {
 		rp.Callbacks.runOnDecodingError(ctx, raw, err)
 
@@ -409,7 +407,6 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 
 		// Decode the next message. DecodeFrom handles context cancellation/timeouts internally.
 		from, err = rp.decoder.DecodeFrom(sctx, &buf)
-
 		if err != nil {
 			var syntaxError *json.SyntaxError
 			// Handle specific JSON parsing errors.
@@ -457,6 +454,7 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 
 			go func(gctx context.Context, gbuf json.RawMessage, gfrom net.Addr) {
 				defer wg.Done()
+
 				rp.run(gctx, gbuf, gfrom) // Run in a goroutine with the server context.
 			}(sctx, buf, from)
 		}

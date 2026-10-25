@@ -23,6 +23,7 @@ func findFreePort(t *testing.T) string {
 	require.NoError(t, err)
 
 	defer l.Close()
+
 	addr := l.Addr().String()
 	// For TCP, just closing the listener might not free the port immediately (TIME_WAIT).
 	// Let's try listening on UDP as well, which is usually less problematic.
@@ -30,6 +31,7 @@ func findFreePort(t *testing.T) string {
 	require.NoError(t, err)
 
 	defer ludp.Close()
+
 	addrUDP := ludp.LocalAddr().String()
 
 	// Prefer the TCP port address format if possible
@@ -53,6 +55,7 @@ func findUnusedPort(t *testing.T) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err == nil {
 		defer l.Close()
+
 		addr := l.Addr().String()
 		_, port, _ := net.SplitHostPort(addr)
 		// Immediately close and hope it's unused for a short while
@@ -246,6 +249,7 @@ func TestDialTransport(t *testing.T) {
 	t.Run("ContextDeadlineExceeded", func(t *testing.T) {
 		dctx, cancel := context.WithTimeout(t.Context(), 1*time.Nanosecond) // Tiny deadline
 		defer cancel()
+
 		time.Sleep(1 * time.Millisecond) // Ensure deadline passes
 
 		addr := "tcp:192.0.2.1:12345" // Use a blackhole address to ensure dial hangs until deadline

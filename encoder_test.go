@@ -110,6 +110,7 @@ func TestNewEncoder(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
+
 	encoder := NewEncoder(&buf)
 	require.NotNil(t, encoder)
 
@@ -129,6 +130,7 @@ func TestStreamEncoder_Encode_Success(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
+
 	encoder := NewStreamEncoder(&buf)
 
 	req := NewRequest(int64(1), "test")
@@ -144,6 +146,7 @@ func TestStreamEncoder_Encode_Multiple(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
+
 	encoder := NewStreamEncoder(&buf)
 
 	req1 := NewRequest(int64(1), "test1")
@@ -159,6 +162,7 @@ func TestStreamEncoder_Encode_Multiple(t *testing.T) {
 	dec := json.NewDecoder(strings.NewReader(output))
 
 	var res1, res2 Request
+
 	err = dec.Decode(&res1)
 	require.NoError(t, err)
 	assert.True(t, req1.ID.Equal(res1.ID))
@@ -229,6 +233,7 @@ func TestStreamEncoder_SetIdleTimeout_NoSupport(t *testing.T) {
 	t.Parallel()
 	// Use a simple writer with no Close or SetWriteDeadline
 	var buf bytes.Buffer // bytes.Buffer doesn't support deadlines or closing in the required way
+
 	encoder := NewStreamEncoder(&buf)
 	timeout := 50 * time.Millisecond
 	encoder.SetIdleTimeout(timeout) // Should have no effect on Encode timing itself
@@ -334,6 +339,7 @@ func TestStreamEncoder_Encode_Error(t *testing.T) {
 
 	// Test JSON encoding error (e.g., encoding a channel)
 	var buf bytes.Buffer
+
 	encoder = NewStreamEncoder(&buf)
 	chanData := make(chan int)
 	err = encoder.Encode(t.Context(), chanData)

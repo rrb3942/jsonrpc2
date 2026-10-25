@@ -123,6 +123,7 @@ func TestTransportClient_Call(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		simulateServer(t, serverReader, clientWriter, func(rawReq json.RawMessage) json.RawMessage {
 			var receivedReq Request
 			if err := json.Unmarshal(rawReq, &receivedReq); err != nil {
@@ -175,7 +176,6 @@ func TestTransportClient_CallWithTimeout(t *testing.T) {
 	timeout := 50 * time.Millisecond // Shorter than server delay
 
 	_, err := client.CallWithTimeout(ctx, timeout, req)
-
 	if err == nil {
 		t.Fatalf("TransportClient.CallWithTimeout should have failed due to timeout, but got nil error")
 	}
@@ -211,6 +211,7 @@ func TestTransportClient_Notify(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		simulateServer(t, serverReader, clientWriter, func(rawReq json.RawMessage) json.RawMessage {
 			serverReceived = true
 
@@ -264,7 +265,6 @@ func TestTransportClient_NotifyWithTimeout(t *testing.T) {
 	timeout := 50 * time.Millisecond // Shorter than write delay
 
 	err := client.NotifyWithTimeout(ctx, timeout, notification)
-
 	if err == nil {
 		t.Fatalf("TransportClient.NotifyWithTimeout should have failed due to timeout, but got nil error")
 	}
@@ -367,6 +367,7 @@ func TestTransportClient_Call_ServerError(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		simulateServer(t, serverReader, clientWriter, func(_ json.RawMessage) json.RawMessage {
 			respBytes, _ := json.Marshal(expectedResp)
 			return respBytes
@@ -447,6 +448,7 @@ func TestTransportClient_CallBatch(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		simulateServer(t, serverReader, clientWriter, func(rawReq json.RawMessage) json.RawMessage {
 			// Check if it's an array
 			if !bytes.HasPrefix(bytes.TrimSpace(rawReq), []byte("[")) {
@@ -500,6 +502,7 @@ func TestTransportClient_CallBatch_SingleResponse(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		simulateServer(t, serverReader, clientWriter, func(_ json.RawMessage) json.RawMessage {
 			respBytes, _ := json.Marshal(singleResp)
 			return respBytes
@@ -540,6 +543,7 @@ func TestTransportClient_NotifyBatch(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		simulateServer(t, serverReader, clientWriter, func(rawReq json.RawMessage) json.RawMessage {
 			serverReceived = true
 			// Check if it's an array
@@ -585,6 +589,7 @@ func TestTransportClient_CallRaw(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		simulateServer(t, serverReader, clientWriter, func(rawReq json.RawMessage) json.RawMessage {
 			// Basic check on method
 			if !strings.Contains(string(rawReq), `"method":"rawMethod"`) {
@@ -631,6 +636,7 @@ func TestTransportClient_NotifyRaw(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		simulateServer(t, serverReader, clientWriter, func(rawReq json.RawMessage) json.RawMessage {
 			serverReceived = true
 

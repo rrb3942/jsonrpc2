@@ -273,6 +273,7 @@ func TestParams_UnmarshalJSON(t *testing.T) {
 			t.Parallel()
 
 			var p Params
+
 			err := json.Unmarshal(tt.data, &p)
 
 			if tt.wantErr != nil {

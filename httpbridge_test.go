@@ -31,6 +31,7 @@ func TestHTTPBridge_EncodeDecode_Success(t *testing.T) {
 		require.NoError(t, rerr)
 
 		var receivedReq Request
+
 		err = json.Unmarshal(bodyBytes, &receivedReq)
 		require.NoError(t, err)
 		assert.True(t, reqPayload.ID.Equal(receivedReq.ID))
@@ -55,6 +56,7 @@ func TestHTTPBridge_EncodeDecode_Success(t *testing.T) {
 
 	// Decode the response
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.NoError(t, err)
 
@@ -63,6 +65,7 @@ func TestHTTPBridge_EncodeDecode_Success(t *testing.T) {
 	assert.True(t, decodedResp.Error.IsZero())
 
 	var result string
+
 	err = decodedResp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, "resultValue", result)
@@ -89,6 +92,7 @@ func TestHTTPBridge_Decode_HTTPError(t *testing.T) {
 
 	// Decode should fail with HTTPResponse error
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrHTTPResponse)
@@ -117,6 +121,7 @@ func TestHTTPBridge_Decode_NoJSON(t *testing.T) {
 
 	// Decode should fail with ErrHTTPNotJSON
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrHTTPNotJSON)
@@ -145,6 +150,7 @@ func TestHTTPBridge_Decode_EmptyJSON(t *testing.T) {
 
 	// Decode should fail with ErrHTTPEmptyResponse
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrHTTPEmptyResponse)
@@ -166,6 +172,7 @@ func TestHTTPBridge_Encode_MarshalError(t *testing.T) {
 
 	// Decode should fail because no request was actually sent and no response received
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 	// It fails because respCode is 0, leading to ErrHTTPResponse
@@ -189,6 +196,7 @@ func TestHTTPBridge_Encode_ClientError(t *testing.T) {
 
 	// Decode should also fail as no response was processed
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrHTTPResponse) // Fails because respCode is 0
@@ -241,6 +249,7 @@ func TestHTTPBridge_ContextCancellation_Decode(t *testing.T) {
 	cancel() // Cancel immediately
 
 	var decodedResp Response
+
 	err = bridge.Decode(ctxCancelled, &decodedResp)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)
@@ -270,6 +279,7 @@ func TestHTTPBridge_Close(t *testing.T) {
 
 	// Decode should fail with EOF
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 	assert.Equal(t, io.EOF, err)
@@ -330,11 +340,13 @@ func TestHTTPBridge_Encode_Nil(t *testing.T) {
 
 	// Decode the response (just check for no error)
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.NoError(t, err)
 	assert.Equal(t, NewNullID(), decodedResp.ID) // Check if ID matches response
 
 	var result string
+
 	err = decodedResp.Result.Unmarshal(&result)
 	require.NoError(t, err)
 	assert.Equal(t, "ok", result)
@@ -369,6 +381,7 @@ func TestHTTPBridge_Decode_NilInput(t *testing.T) {
 	require.Error(t, err)
 
 	var unmarshalTypeError *json.InvalidUnmarshalError
+
 	ok := errors.As(err, &unmarshalTypeError)
 	require.True(t, ok, "Expected a json.InvalidUnmarshalError")
 }
@@ -396,10 +409,12 @@ func TestHTTPBridge_Decode_InvalidJSONResponse(t *testing.T) {
 
 	// Decode should fail with a JSON syntax error
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 
 	var syntaxError *json.SyntaxError
+
 	ok := errors.As(err, &syntaxError)
 	require.True(t, ok, "Expected a json.SyntaxError")
 }
@@ -448,6 +463,7 @@ func TestHTTPBridge_Encode_MarshalError_Specific(t *testing.T) {
 
 	// Decode should fail because no request was sent
 	var decodedResp Response
+
 	err = bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrHTTPResponse) // Fails because respCode is 0
@@ -464,6 +480,7 @@ func TestHTTPBridge_Decode_ContextAlreadyCancelled(t *testing.T) {
 	cancel() // Cancel immediately
 
 	var decodedResp Response
+
 	err := bridge.Decode(ctx, &decodedResp)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)

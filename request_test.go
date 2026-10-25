@@ -48,6 +48,7 @@ func TestNewRequestWithParams(t *testing.T) {
 	assert.False(t, req.Params.IsZero())
 
 	var decodedParams map[string]any
+
 	err = req.Params.Unmarshal(&decodedParams)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"key": "value"}, decodedParams)
@@ -199,6 +200,7 @@ func TestRequest_MarshalUnmarshalJSON(t *testing.T) {
 
 			// Unmarshal
 			var unmarshaledReq Request
+
 			err = json.Unmarshal(jsonData, &unmarshaledReq)
 			require.NoError(t, err, "Unmarshalling failed")
 
@@ -233,6 +235,7 @@ func TestRequest_MarshalUnmarshalJSON(t *testing.T) {
 				assert.False(t, unmarshaledReq.Params.IsZero(), "Expected non-zero params, but got zero")
 				// Unmarshal original and unmarshaled params into maps/slices for comparison
 				var unmarshaledParamsVal any
+
 				err = unmarshaledReq.Params.Unmarshal(&unmarshaledParamsVal)
 				require.NoError(t, err, "Failed to unmarshal actual params for comparison")
 				assert.Equal(t, expectedReq.Params.value, unmarshaledParamsVal, "Params content mismatch")

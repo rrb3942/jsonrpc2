@@ -53,6 +53,7 @@ func TestNewResponseWithResult(t *testing.T) {
 			t.Parallel()
 
 			var resp *Response
+
 			switch id := tc.id.(type) {
 			case int64:
 				resp = NewResponseWithResult(id, tc.result)
@@ -91,6 +92,7 @@ func TestResponse_Unmarshal(t *testing.T) {
 		}
 
 		var target myStruct
+
 		err = resp.Unmarshal(&target)
 		require.NoError(t, err)
 		assert.Equal(t, "test_data", target.Field)
@@ -102,6 +104,7 @@ func TestResponse_Unmarshal(t *testing.T) {
 		resp := NewResponseWithError(int64(1), NewError(123, "test error"))
 
 		var target myStruct
+
 		err := resp.Unmarshal(&target)
 		require.Error(t, err)
 		assert.Equal(t, ErrResponseIsError, err)
@@ -118,6 +121,7 @@ func TestResponse_Unmarshal(t *testing.T) {
 		}
 
 		var target *myStruct // Target must be a pointer to handle JSON null
+
 		err := resp.Unmarshal(&target)
 		require.NoError(t, err)
 		assert.Nil(t, target)
@@ -130,6 +134,7 @@ func TestResponse_Unmarshal(t *testing.T) {
 		resp := &Response{ID: NewID(int64(1)), Result: Result{}} // Result{}.IsZero() is true
 
 		var target myStruct
+
 		err := resp.Unmarshal(&target)
 		// Result.Unmarshal returns ErrEmptyData when its internal value is not json.RawMessage
 		// or if it's nil (which is the case for a zero Result struct).
@@ -161,6 +166,7 @@ func TestResponse_UnmarshalError(t *testing.T) {
 		}
 
 		var target myErrorData
+
 		err = resp.UnmarshalError(&target)
 		require.NoError(t, err)
 		assert.Equal(t, "error_detail", target.Detail)
@@ -172,6 +178,7 @@ func TestResponse_UnmarshalError(t *testing.T) {
 		resp := NewResponseWithResult(int64(1), "success")
 
 		var target myErrorData
+
 		err := resp.UnmarshalError(&target)
 		require.Error(t, err)
 		assert.Equal(t, ErrResponseNotError, err)
@@ -183,6 +190,7 @@ func TestResponse_UnmarshalError(t *testing.T) {
 		resp := NewResponseWithError(int64(1), NewError(123, "test error"))
 
 		var target *myErrorData // Target must be a pointer to handle potential JSON null or empty data
+
 		err := resp.UnmarshalError(&target)
 		// Error.Data.Unmarshal returns ErrEmptyData when its internal value is not json.RawMessage
 		// or if it's nil (which is the case for a zero ErrorData struct).
@@ -197,6 +205,7 @@ func TestResponse_UnmarshalError(t *testing.T) {
 		resp := &Response{ID: NewID(int64(1)), Error: Error{}} // Error{}.IsZero() is true
 
 		var target myErrorData
+
 		err := resp.UnmarshalError(&target)
 		require.ErrorIs(t, err, ErrResponseNotError) // IsZero() makes it seem like not an error
 	})
@@ -259,6 +268,7 @@ func TestNewResponseWithError(t *testing.T) {
 			t.Parallel()
 
 			var resp *Response
+
 			switch id := tc.id.(type) {
 			case int64:
 				resp = NewResponseWithError(id, tc.err)
@@ -411,6 +421,7 @@ func TestResponse_MarshalUnmarshalJSON(t *testing.T) {
 
 			// Unmarshal
 			var unmarshaledResp Response
+
 			err = json.Unmarshal(jsonData, &unmarshaledResp)
 			require.NoError(t, err, "Unmarshalling failed")
 
@@ -429,6 +440,7 @@ func TestResponse_MarshalUnmarshalJSON(t *testing.T) {
 				assert.False(t, unmarshaledResp.Result.IsZero(), "Expected non-zero result, but got zero")
 				// Unmarshal results for deep comparison
 				var unmarshaledResultVal any
+
 				err = unmarshaledResp.Result.Unmarshal(&unmarshaledResultVal)
 				require.NoError(t, err, "Failed to unmarshal actual result for comparison")
 				assert.Equal(t, expectedResp.Result.Value(), unmarshaledResultVal, "Result content mismatch")
@@ -450,6 +462,7 @@ func TestResponse_MarshalUnmarshalJSON(t *testing.T) {
 					assert.False(t, unmarshaledResp.Error.Data.IsZero(), "Expected non-zero error data, but got zero")
 
 					var unmarshaledErrDataVal any
+
 					err = unmarshaledResp.Error.Data.Unmarshal(&unmarshaledErrDataVal)
 					require.NoError(t, err, "Failed to unmarshal actual error data for comparison")
 					assert.Equal(t, expectedResp.Error.Data.Value(), unmarshaledErrDataVal, "Error data content mismatch")

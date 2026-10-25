@@ -154,6 +154,7 @@ func (m *mockNetConn) proxyReads() {
 		// Send data read (copy to avoid buffer reuse issues)
 		dataCopy := make([]byte, n)
 		copy(dataCopy, buf[:n])
+
 		m.readChan <- dataCopy
 	}
 }
@@ -389,6 +390,7 @@ func TestServer_Serve(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		serveErr <- server.Serve(ctx, listener)
 	}()
 
@@ -459,6 +461,7 @@ func newMockBinder() *mockBinder {
 func (m *mockBinder) Bind(ctx context.Context, rpc *RPCServer, stop context.CancelCauseFunc) {
 	m.boundCtx = ctx
 	m.boundRPC = rpc
+
 	m.boundStop = stop
 	m.bindCalled <- struct{}{} // Signal that Bind was called
 }
@@ -482,6 +485,7 @@ func TestServer_Serve_WithBinder(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		serveErr <- server.Serve(ctx, listener)
 	}()
 
@@ -618,6 +622,7 @@ func TestServer_ServePacket_WithBinder(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+
 		serveErr <- server.ServePacket(ctx, mockPC)
 	}()
 
@@ -661,6 +666,7 @@ func TestServer_listenAndServeHTTP(t *testing.T) {
 			if req.Method == "echo" {
 				return "echo_response", nil
 			}
+
 			return nil, ErrMethodNotFound
 		},
 	}
@@ -757,6 +763,7 @@ func TestServer_ListenAndServe_Unix(t *testing.T) {
 	cleanupSocket(sockPath) // Ensure clean state
 
 	defer cleanupSocket(sockPath)
+
 	uri := "unix://" + sockPath
 
 	err := server.ListenAndServe(ctx, uri)
@@ -776,6 +783,7 @@ func TestServer_ListenAndServe_UnixGram(t *testing.T) {
 	cleanupSocket(sockPath) // Ensure clean state
 
 	defer cleanupSocket(sockPath)
+
 	uri := "unixgram://" + sockPath
 
 	err := server.ListenAndServe(ctx, uri)

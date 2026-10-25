@@ -35,6 +35,7 @@ func TestNewPacketEncoder(t *testing.T) {
 	require.NoError(t, err, "Did not receive data on write channel")
 
 	var result map[string]string
+
 	err = json.Unmarshal(writtenData, &result)
 	require.NoError(t, err, "Failed to unmarshal written data")
 	assert.Equal(t, "value", result["key"])
@@ -45,6 +46,7 @@ func TestPacketConnEncoder_EncodeTo_Success(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close()
+
 	encoder := NewPacketConnEncoder(conn)
 
 	req := NewRequest(int64(1), "test")
@@ -56,6 +58,7 @@ func TestPacketConnEncoder_EncodeTo_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	var writtenReq Request
+
 	err = json.Unmarshal(writtenData, &writtenReq)
 	require.NoError(t, err)
 	assert.True(t, req.ID.Equal(writtenReq.ID))
@@ -106,6 +109,7 @@ func TestPacketConnEncoder_EncodeTo_ContextCancellation(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close() // Ensure closed eventually
+
 	encoder := NewPacketConnEncoder(conn)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -174,6 +178,7 @@ func TestPacketConnEncoder_EncodeTo_MarshalError(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close()
+
 	encoder := NewPacketConnEncoder(conn)
 
 	// Data that cannot be marshaled (e.g., a channel)
@@ -183,6 +188,7 @@ func TestPacketConnEncoder_EncodeTo_MarshalError(t *testing.T) {
 	require.Error(t, err)
 
 	var jsonErr *json.UnsupportedTypeError
+
 	ok := errors.As(err, &jsonErr)
 	assert.True(t, ok, "Expected a json.UnsupportedTypeError")
 
@@ -196,6 +202,7 @@ func TestPacketConnEncoder_EncodeTo_WriteError(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close()
+
 	encoder := NewPacketConnEncoder(conn)
 
 	expectedErr := errors.New("simulated write error")

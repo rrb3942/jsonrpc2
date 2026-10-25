@@ -81,6 +81,7 @@ func NewStreamEncoder(w io.Writer) *StreamEncoder {
 func (i *StreamEncoder) SetIdleTimeout(d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+
 	i.t = d
 }
 

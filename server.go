@@ -182,7 +182,6 @@ func NewServer(handler Handler) *Server {
 //	wg.Wait()
 func (s *Server) ListenAndServe(ctx context.Context, listenURI string) error {
 	uri, err := url.Parse(listenURI)
-
 	if err != nil {
 		return err
 	}
@@ -207,7 +206,6 @@ func (s *Server) ListenAndServe(ctx context.Context, listenURI string) error {
 // and then calls Serve.
 func (s *Server) listenAndServe(ctx context.Context, network, addr string) error {
 	ln, err := net.Listen(network, addr)
-
 	if err != nil {
 		return err
 	}
@@ -219,7 +217,6 @@ func (s *Server) listenAndServe(ctx context.Context, network, addr string) error
 // and then calls ServePacket.
 func (s *Server) listenAndServePacket(ctx context.Context, network, addr string) error {
 	pc, err := net.ListenPacket(network, addr)
-
 	if err != nil {
 		return err
 	}

@@ -83,7 +83,6 @@ func (i *PacketConnEncoder) EncodeTo(ctx context.Context, v any, addr net.Addr) 
 	defer stop()
 
 	buf, err := Marshal(v)
-
 	if err != nil {
 		return err
 	}

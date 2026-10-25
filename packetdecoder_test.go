@@ -179,6 +179,7 @@ func (m *mockPacketConn) SetWriteDeadline(t time.Time) error {
 func (m *mockPacketConn) SetReadError(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
 	m.readErr = err
 }
 
@@ -214,6 +215,7 @@ func TestNewPacketDecoder(t *testing.T) {
 	conn.SendData([]byte(jsonData))
 
 	var result map[string]string
+
 	addr, err := decoder.DecodeFrom(t.Context(), &result)
 	require.NoError(t, err)
 	assert.Equal(t, conn.remoteAddr, addr)
@@ -225,12 +227,14 @@ func TestPacketConnDecoder_DecodeFrom_Success(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close()
+
 	decoder := NewPacketConnDecoder(conn)
 
 	jsonData := `{"jsonrpc": "2.0", "id": 1, "method": "test"}`
 	conn.SendData([]byte(jsonData))
 
 	var req Request
+
 	addr, err := decoder.DecodeFrom(t.Context(), &req)
 	require.NoError(t, err)
 	assert.Equal(t, conn.remoteAddr, addr)
@@ -278,6 +282,7 @@ func TestPacketConnDecoder_DecodeFrom_ContextCancellation(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close() // Ensure closed eventually
+
 	decoder := NewPacketConnDecoder(conn)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -290,6 +295,7 @@ func TestPacketConnDecoder_DecodeFrom_ContextCancellation(t *testing.T) {
 	go func() {
 		addr, err := decoder.DecodeFrom(ctx, &result)
 		addrChan <- addr
+
 		errChan <- err
 	}()
 
@@ -318,6 +324,7 @@ func TestPacketConnDecoder_DecodeFrom_ContextCancellation(t *testing.T) {
 func TestPacketConnDecoder_Unmarshal(t *testing.T) {
 	conn := newMockPacketConn() // Connection not strictly needed but follows pattern
 	defer conn.Close()
+
 	decoder := NewPacketConnDecoder(conn)
 
 	jsonData := []byte(`{"field": "value"}`)
@@ -380,17 +387,20 @@ func TestPacketConnDecoder_DecodeFrom_InvalidJSON(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close()
+
 	decoder := NewPacketConnDecoder(conn)
 
 	invalidJSON := `{"key": "value"]` // Unbalanced { ]
 	conn.SendData([]byte(invalidJSON))
 
 	var result map[string]string
+
 	addr, err := decoder.DecodeFrom(t.Context(), &result)
 	require.Error(t, err)
 	assert.Equal(t, conn.remoteAddr, addr) // Address should still be returned
 
 	var syntaxError *json.SyntaxError
+
 	ok := errors.As(err, &syntaxError)
 	assert.True(t, ok, "Expected a json.SyntaxError")
 }
@@ -400,11 +410,13 @@ func TestPacketConnDecoder_DecodeFrom_EmptyPacket(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close()
+
 	decoder := NewPacketConnDecoder(conn)
 
 	conn.SendData([]byte{}) // Send empty packet
 
 	var result map[string]string
+
 	addr, err := decoder.DecodeFrom(t.Context(), &result)
 	require.Error(t, err) // Expect error because empty data is not valid JSON
 	assert.Equal(t, conn.remoteAddr, addr)
@@ -419,6 +431,7 @@ func TestPacketConnDecoder_DecodeFrom_ReadError(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close()
+
 	decoder := NewPacketConnDecoder(conn)
 
 	expectedErr := errors.New("simulated read error")
@@ -428,6 +441,7 @@ func TestPacketConnDecoder_DecodeFrom_ReadError(t *testing.T) {
 	conn.mu.Unlock()
 
 	var result map[string]string
+
 	addr, err := decoder.DecodeFrom(t.Context(), &result)
 
 	require.Error(t, err)
@@ -440,6 +454,7 @@ func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
 
 	conn := newMockPacketConn()
 	defer conn.Close()
+
 	decoder := NewPacketConnDecoder(conn)
 
 	// Default buffer size is DefaultPacketBufferSize (65507)
@@ -448,6 +463,7 @@ func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
 	conn.SendData([]byte(jsonData))
 
 	var result map[string]string
+
 	addr, err := decoder.DecodeFrom(t.Context(), &result)
 	require.NoError(t, err)
 	assert.Equal(t, conn.remoteAddr, addr)
@@ -462,6 +478,7 @@ func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
 	conn.SendData([]byte(smallJSONData))
 
 	var smallResult map[string]int
+
 	addr, err = decoder.DecodeFrom(t.Context(), &smallResult)
 	require.NoError(t, err, "Should decode successfully as read buffer uses the limit")
 	assert.Equal(t, conn.remoteAddr, addr)
@@ -472,6 +489,7 @@ func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
 	conn.SendData([]byte(largeJSONData))
 
 	var largeResult map[string]string
+
 	addr, err = decoder.DecodeFrom(t.Context(), &largeResult)
 	// ReadFrom reads into a buffer of size `readSize` (which is `i.n` if set > 0).
 	// If the actual packet is larger, ReadFrom might truncate or error depending on the OS/impl.
@@ -480,6 +498,7 @@ func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
 	assert.Equal(t, conn.remoteAddr, addr) // Address is received before unmarshal error
 
 	var syntaxError *json.SyntaxError
+
 	ok := errors.As(err, &syntaxError)
 	assert.True(t, ok, "Expected a json.SyntaxError due to truncation")
 }

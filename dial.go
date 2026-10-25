@@ -36,7 +36,6 @@ import (
 // Other errors may be returned from underlying network or TLS dialers, or URL parsing.
 func DialTransport(ctx context.Context, destURI string) (*TransportClient, error) {
 	uri, err := url.Parse(destURI)
-
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +59,6 @@ func DialTransport(ctx context.Context, destURI string) (*TransportClient, error
 func dial(ctx context.Context, network, addr string) (*TransportClient, error) {
 	// Use default net.Dialer with context support.
 	conn, err := new(net.Dialer).DialContext(ctx, network, addr)
-
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +101,6 @@ func dialTLS(ctx context.Context, network, addr string) (*TransportClient, error
 	// Use default tls.Dialer with context support.
 	// Note: This uses a nil tls.Config, resulting in default TLS settings.
 	conn, err := new(tls.Dialer).DialContext(ctx, tcpNetwork, addr)
-
 	if err != nil {
 		return nil, err
 	}

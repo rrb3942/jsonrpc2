@@ -225,7 +225,9 @@ func TestRPCServer_Run_BatchRequest_Stream_Parallel(t *testing.T) {
 		handleFunc: func(_ context.Context, req *Request) (any, error) {
 			// Introduce slight delay to test parallelism
 			time.Sleep(10 * time.Millisecond)
+
 			idVal, _ := req.ID.Int64() // Get int64 ID for map key
+
 			return fmt.Sprintf("handled %s with id %d", req.Method, idVal), nil
 		},
 	}
@@ -263,6 +265,7 @@ func TestRPCServer_Run_BatchRequest_Stream_Parallel(t *testing.T) {
 	// Note: Order in response batch is not guaranteed by spec unless requests are processed serially.
 	// We need to unmarshal and check presence, not exact string match.
 	var responses []Response
+
 	err = json.Unmarshal(serverOutput.Bytes(), &responses)
 	require.NoError(t, err, "Failed to unmarshal batch response: %s", serverOutput.String())
 	require.Len(t, responses, 2, "Expected 2 responses (notification is ignored)")
@@ -274,6 +277,7 @@ func TestRPCServer_Run_BatchRequest_Stream_Parallel(t *testing.T) {
 		require.NoError(t, idErr, "Failed to get int64 ID from response")
 
 		var strResult string
+
 		err := resp.Result.Unmarshal(&strResult)
 		require.NoError(t, err)
 
@@ -294,10 +298,13 @@ func TestRPCServer_Run_BatchRequest_Stream_Serial(t *testing.T) {
 	handler := &mockHandler{
 		handleFunc: func(_ context.Context, req *Request) (any, error) {
 			id, _ := req.ID.Int64()
+
 			mu.Lock()
+
 			callOrder = append(callOrder, id)
 			mu.Unlock()
 			time.Sleep(10 * time.Millisecond) // Delay to check serial execution
+
 			return fmt.Sprintf("handled %s with id %d", req.Method, id), nil
 		},
 	}
@@ -579,6 +586,7 @@ func TestRPCServer_Run_WaitOnClose(t *testing.T) {
 		handleFunc: func(_ context.Context, _ *Request) (any, error) {
 			time.Sleep(50 * time.Millisecond) // Simulate work
 			handlerFinished.Store(true)
+
 			return "done", nil
 		},
 	}
@@ -621,7 +629,9 @@ func TestRPCServer_Run_NoRoutines(t *testing.T) {
 	handler := &mockHandler{
 		handleFunc: func(_ context.Context, _ *Request) (any, error) {
 			handlerGoroutineID = getGoroutineID() // Needs a helper to get goroutine ID, simplified here
+
 			time.Sleep(10 * time.Millisecond)
+
 			return "done", nil
 		},
 	}
@@ -659,6 +669,7 @@ func TestRPCServer_Run_NoRoutines(t *testing.T) {
 // Helper to get goroutine ID (platform dependent, simplified example).
 func getGoroutineID() int64 {
 	var buf [64]byte
+
 	n := runtime.Stack(buf[:], false)
 	// Expected format: "goroutine GID [status]:"
 	fields := bytes.Fields(buf[:n])
@@ -728,9 +739,11 @@ func TestRPCServer_Callbacks(t *testing.T) {
 			if req.Method == "makeError" {
 				return nil, errors.New("handler-error") // Not an RPCError, will be wrapped
 			}
+
 			if req.Method == "makePanic" {
 				panic("handler-panic")
 			}
+
 			return "ok", nil
 		},
 	}
@@ -809,6 +822,7 @@ func TestRPCServer_ContextValues(t *testing.T) {
 			require.NotNil(t, srvVal, "CtxRPCServer not found in context")
 			srv, ok := srvVal.(*RPCServer)
 			require.True(t, ok, "CtxRPCServer has wrong type")
+
 			seenServer = srv
 
 			// Check CtxFromAddr (only for packet server)
@@ -816,8 +830,10 @@ func TestRPCServer_ContextValues(t *testing.T) {
 			if addrVal != nil { // Will be nil for stream server
 				addr, ok := addrVal.(net.Addr)
 				require.True(t, ok, "CtxFromAddr has wrong type")
+
 				seenAddr = addr
 			}
+
 			return "context ok", nil
 		},
 	}

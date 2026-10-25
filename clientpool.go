@@ -145,19 +145,18 @@ func NewClientPoolWithDialer(nctx context.Context, config ClientPoolConfig, dial
 		Constructor: func(ctx context.Context) (*TransportClient, error) {
 			dialCtx, stop := context.WithTimeout(ctx, config.DialTimeout)
 			defer stop()
+
 			return dialFunc(dialCtx, config.URI)
 		},
 		Destructor: func(client *TransportClient) { _ = client.Close() },
 		MaxSize:    config.MaxSize,
 	})
-
 	if err != nil {
 		return nil, err
 	}
 
 	if config.AcquireOnCreate {
 		res, err := pool.Acquire(nctx)
-
 		if err != nil {
 			defer pool.Close()
 			return nil, err
@@ -299,7 +298,6 @@ func (cp *ClientPool) Call(ctx context.Context, req *Request) (resp *Response, e
 		}
 
 		client, cerr := cp.pool.Acquire(ctx)
-
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -328,7 +326,6 @@ func (cp *ClientPool) CallBatch(ctx context.Context, req Batch[*Request]) (resp 
 		}
 
 		client, cerr := cp.pool.Acquire(ctx)
-
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -356,7 +353,6 @@ func (cp *ClientPool) CallRaw(ctx context.Context, req RawRequest) (resp *Respon
 		}
 
 		client, cerr := cp.pool.Acquire(ctx)
-
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -420,7 +416,6 @@ func (cp *ClientPool) Notify(ctx context.Context, notify *Notification) (err err
 		}
 
 		client, cerr := cp.pool.Acquire(ctx)
-
 		if cerr != nil {
 			return cerr
 		}
@@ -448,7 +443,6 @@ func (cp *ClientPool) NotifyBatch(ctx context.Context, notify Batch[*Notificatio
 		}
 
 		client, cerr := cp.pool.Acquire(ctx)
-
 		if cerr != nil {
 			return cerr
 		}
@@ -476,7 +470,6 @@ func (cp *ClientPool) NotifyRaw(ctx context.Context, notify RawNotification) (er
 		}
 
 		client, cerr := cp.pool.Acquire(ctx)
-
 		if cerr != nil {
 			return cerr
 		}

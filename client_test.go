@@ -271,6 +271,7 @@ func TestClient_Call(t *testing.T) {
 		assert.Equal(t, int64(1), resp.ID.Value()) // Compare against int64
 		// Compare the underlying Go value
 		var result string
+
 		err = resp.Result.Unmarshal(&result)
 		require.NoError(t, err, "Unmarshalling result should succeed")
 		assert.Equal(t, "result", result)
@@ -306,6 +307,7 @@ func TestClient_Call(t *testing.T) {
 		assert.Equal(t, int64(11), resp.ID.Value()) // Compare against int64
 		// Compare the underlying Go value
 		var result string
+
 		err = resp.Result.Unmarshal(&result)
 		require.NoError(t, err, "Unmarshalling result should succeed")
 		assert.Equal(t, "result_timeout", result)

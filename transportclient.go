@@ -122,7 +122,6 @@ func (c *TransportClient) call(ctx context.Context, rpc any, isNotify bool) (jso
 //	fmt.Println("Result:", result) // Output: Result: 5
 func (c *TransportClient) Call(ctx context.Context, r *Request) (*Response, error) {
 	rawResp, err := c.call(ctx, r, false) // false indicates it's not a notification
-
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +161,6 @@ func (c *TransportClient) Call(ctx context.Context, r *Request) (*Response, erro
 //	})
 func (c *TransportClient) CallBatch(ctx context.Context, r Batch[*Request]) (Batch[*Response], error) {
 	rawResp, err := c.call(ctx, r, false) // false indicates it's not a notification batch
-
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +198,6 @@ func (c *TransportClient) CallBatch(ctx context.Context, r Batch[*Request]) (Bat
 func (c *TransportClient) CallRaw(ctx context.Context, r RawRequest) (*Response, error) {
 	// Note: We pass json.RawMessage(r) to call because RawRequest is just an alias.
 	rawResp, err := c.call(ctx, json.RawMessage(r), false) // false indicates it's not a notification
-
 	if err != nil {
 		return nil, err
 	}

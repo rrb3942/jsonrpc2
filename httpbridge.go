@@ -91,14 +91,12 @@ func (h *HTTPBridge) Encode(ctx context.Context, v any) error {
 	h.respJSON = false
 
 	buf, err := Marshal(v)
-
 	if err != nil {
 		// Propagate marshal errors instead of swallowing them
 		return err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(buf))
-
 	if err != nil {
 		return err
 	}
@@ -106,7 +104,6 @@ func (h *HTTPBridge) Encode(ctx context.Context, v any) error {
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := h.client.Do(req)
-
 	if err != nil {
 		return err
 	}

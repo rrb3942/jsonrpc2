@@ -107,6 +107,7 @@ func TestNewDecoder(t *testing.T) {
 	require.NotNil(t, decoder)
 
 	var result map[string]string
+
 	err := decoder.Decode(t.Context(), &result)
 	require.NoError(t, err)
 	assert.Equal(t, "value", result["key"])
@@ -119,6 +120,7 @@ func TestStreamDecoder_Decode_Success(t *testing.T) {
 	decoder := NewStreamDecoder(r)
 
 	var req Request
+
 	err := decoder.Decode(t.Context(), &req)
 	require.NoError(t, err)
 	assert.Equal(t, json.Number("1"), req.ID.value)
@@ -152,6 +154,7 @@ func TestStreamDecoder_SetLimit(t *testing.T) {
 	decoder.SetLimit(limit)
 
 	var result map[string]string
+
 	err := decoder.Decode(t.Context(), &result)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrJSONTooLarge)
@@ -350,10 +353,12 @@ func TestStreamDecoder_Decode_InvalidJSON(t *testing.T) {
 	decoder := NewStreamDecoder(r)
 
 	var result map[string]string
+
 	err := decoder.Decode(t.Context(), &result)
 	require.Error(t, err)
 
 	var syntaxError *json.SyntaxError
+
 	ok := errors.As(err, &syntaxError)
 	assert.True(t, ok, "Expected a json.SyntaxError")
 }
@@ -365,6 +370,7 @@ func TestStreamDecoder_Decode_EOF(t *testing.T) {
 	decoder := NewStreamDecoder(r)
 
 	var result map[string]string
+
 	err := decoder.Decode(t.Context(), &result)
 	require.Error(t, err)
 	assert.Equal(t, io.EOF, err)
@@ -374,6 +380,7 @@ func TestStreamDecoder_Decode_EOF(t *testing.T) {
 	decoder = NewStreamDecoder(r)
 
 	var req Request
+
 	err = decoder.Decode(t.Context(), &req)
 	require.NoError(t, err)
 	assert.Equal(t, json.Number("1"), req.ID.value)
@@ -393,6 +400,7 @@ func TestStreamDecoder_Decode_LimitEOF(t *testing.T) {
 	decoder.SetLimit(limit)
 
 	var result map[string]string
+
 	err := decoder.Decode(t.Context(), &result)
 	require.NoError(t, err) // Should successfully decode the object
 	assert.Equal(t, "val", result["key"])

@@ -211,6 +211,7 @@ func TestBatchCorrelate(t *testing.T) {
 
 	BatchCorrelate(requests, responses, func(req *Request, res *Response) bool {
 		mu.Lock()
+
 		results = append(results, correlationResult{req: req, res: res})
 		mu.Unlock()
 
@@ -256,6 +257,7 @@ func TestBatchCorrelate(t *testing.T) {
 
 	BatchCorrelate(requests, responses, func(req *Request, res *Response) bool {
 		mu.Lock()
+
 		results = append(results, correlationResult{req: req, res: res})
 		mu.Unlock()
 		// Stop after the first correlation (req1 <-> res1)
@@ -270,6 +272,7 @@ func TestBatchCorrelate(t *testing.T) {
 	emptyRequests := NewBatch[*Request](0)
 	BatchCorrelate(emptyRequests, responses, func(req *Request, res *Response) bool {
 		mu.Lock()
+
 		results = append(results, correlationResult{req: req, res: res})
 		mu.Unlock()
 
@@ -288,6 +291,7 @@ func TestBatchCorrelate(t *testing.T) {
 	emptyResponses := NewBatch[*Response](0)
 	BatchCorrelate(requests, emptyResponses, func(req *Request, res *Response) bool {
 		mu.Lock()
+
 		results = append(results, correlationResult{req: req, res: res})
 		mu.Unlock()
 
@@ -307,6 +311,7 @@ func TestBatchCorrelate(t *testing.T) {
 
 	BatchCorrelate(emptyRequests, emptyResponses, func(req *Request, res *Response) bool {
 		mu.Lock()
+
 		results = append(results, correlationResult{req: req, res: res})
 		mu.Unlock()
 
@@ -347,6 +352,7 @@ func TestBatch_MarshalJSON_Request(t *testing.T) {
 
 	// Test nil batch (should marshal as null)
 	var nilBatch Batch[*Request]
+
 	jsonData, err = Marshal(nilBatch)
 	assert.NoError(t, err, "Marshaling nil request batch should not produce an error")
 	assert.Equal(t, "null", string(jsonData), "Marshaled nil request batch should be 'null'")
@@ -374,6 +380,7 @@ func TestBatch_UnmarshalJSON_Request(t *testing.T) {
 
 	// Unmarshal
 	var actualBatch Batch[*Request]
+
 	err := Unmarshal([]byte(inputJSON), &actualBatch)
 	assert.NoError(t, err, "Unmarshalling valid request batch JSON should not produce an error")
 
@@ -399,6 +406,7 @@ func TestBatch_UnmarshalJSON_Request(t *testing.T) {
 
 	// Test empty array
 	var emptyBatch Batch[*Request]
+
 	err = Unmarshal([]byte("[]"), &emptyBatch)
 	assert.NoError(t, err, "Unmarshalling '[]' should not produce an error")
 	assert.NotNil(t, emptyBatch, "Unmarshaled empty batch should not be nil") // Should be an empty slice, not nil
@@ -406,12 +414,14 @@ func TestBatch_UnmarshalJSON_Request(t *testing.T) {
 
 	// Test null
 	var nullBatch Batch[*Request]
+
 	err = Unmarshal([]byte("null"), &nullBatch)
 	assert.NoError(t, err, "Unmarshalling 'null' should not produce an error")
 	assert.Nil(t, nullBatch, "Unmarshaled null batch should be nil") // Should be nil slice
 
 	// Test invalid JSON
 	var invalidBatch Batch[*Request]
+
 	err = Unmarshal([]byte(`[{"method":"test", "id":1`), &invalidBatch) // Malformed JSON
 	assert.Error(t, err, "Unmarshalling invalid JSON should produce an error")
 
@@ -495,6 +505,7 @@ func TestBatch_MarshalJSON_Response(t *testing.T) {
 
 	// Test nil batch (should marshal as null)
 	var nilBatch Batch[*Response]
+
 	jsonData, err = Marshal(nilBatch)
 	assert.NoError(t, err, "Marshaling nil response batch should not produce an error")
 	assert.Equal(t, "null", string(jsonData), "Marshaled nil response batch should be 'null'")
@@ -522,6 +533,7 @@ func TestBatch_UnmarshalJSON_Response(t *testing.T) {
 
 	// Unmarshal
 	var actualBatch Batch[*Response]
+
 	err := Unmarshal([]byte(inputJSON), &actualBatch)
 	assert.NoError(t, err, "Unmarshalling valid response batch JSON should not produce an error")
 
@@ -545,6 +557,7 @@ func TestBatch_UnmarshalJSON_Response(t *testing.T) {
 
 	// Test empty array
 	var emptyBatch Batch[*Response]
+
 	err = Unmarshal([]byte("[]"), &emptyBatch)
 	assert.NoError(t, err, "Unmarshalling '[]' should not produce an error")
 	assert.NotNil(t, emptyBatch, "Unmarshaled empty batch should not be nil")
@@ -552,12 +565,14 @@ func TestBatch_UnmarshalJSON_Response(t *testing.T) {
 
 	// Test null
 	var nullBatch Batch[*Response]
+
 	err = Unmarshal([]byte("null"), &nullBatch)
 	assert.NoError(t, err, "Unmarshalling 'null' should not produce an error")
 	assert.Nil(t, nullBatch, "Unmarshaled null batch should be nil")
 
 	// Test invalid JSON
 	var invalidBatch Batch[*Response]
+
 	err = Unmarshal([]byte(`[{"result":"ok", "id":1`), &invalidBatch) // Malformed JSON
 	assert.Error(t, err, "Unmarshalling invalid JSON should produce an error")
 
