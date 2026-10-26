@@ -63,30 +63,51 @@ func TestOversizedTCPPool(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	client, err := Dial(ctx, "tcp:"+ln.Addr().String())
-	require.NoError(t, err)
+	for _, mode := range []string{"call", "batch", "raw"} {
+		t.Run(mode, func(t *testing.T) {
+			pool, err := NewClientPool(ctx, ClientPoolConfig{URI: "tcp:" + ln.Addr().String(), MaxSize: 1})
+			require.NoError(t, err)
 
-	defer client.Close()
+			defer pool.Close()
 
-	resp, err := client.Call(ctx, "ping", []string{strings.Repeat("x", limit+limit/10)})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.True(t, resp.ID.IsNull())
-	assert.ErrorIs(t, resp.Error, ErrMessageTooLarge)
-	client.Close()
-	client, err = Dial(ctx, "tcp:"+ln.Addr().String())
-	require.NoError(t, err)
+			params := NewParamsArray([]string{strings.Repeat("x", limit+limit/10)})
+			req := NewRequestWithParams(int64(1), "ping", params)
 
-	defer client.Close()
+			var resp *Response
 
-	resp, err = client.Call(ctx, "ping", []string{strings.Repeat("x", limit-1024)})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.False(t, resp.IsError())
+			switch mode {
+			case "call":
+				resp, err = pool.Call(ctx, req)
+			case "batch":
+				var batch Batch[*Response]
 
-	var result string
-	require.NoError(t, resp.Result.Unmarshal(&result))
-	assert.Equal(t, "pong", result)
+				batch, err = pool.CallBatch(ctx, Batch[*Request]{req})
+				require.NoError(t, err)
+				require.Len(t, batch, 1)
+				resp = batch[0]
+			case "raw":
+				var raw []byte
+
+				raw, err = json.Marshal(req)
+				require.NoError(t, err)
+				resp, err = pool.CallRaw(ctx, RawRequest(raw))
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			assert.True(t, resp.ID.IsNull())
+			assert.ErrorIs(t, resp.Error, ErrMessageTooLarge)
+
+			resp, err = pool.Call(ctx, NewRequestWithParams(int64(2), "ping", NewParamsArray([]string{strings.Repeat("x", limit-1024)})))
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			assert.False(t, resp.IsError())
+
+			var result string
+			require.NoError(t, resp.Result.Unmarshal(&result))
+			assert.Equal(t, "pong", result)
+		})
+	}
 }
 
 func TestOversizedHTTPResponse(t *testing.T) {

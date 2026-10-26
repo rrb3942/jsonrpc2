@@ -243,7 +243,7 @@ func (cp *ClientPool) Reset() {
 // puddle resource ([*puddle.Resource[*TransportClient]]) after a call attempt.
 // It decides whether the error warrants destroying the client connection and
 // potentially retrying the operation with a new connection.
-func releaseMaybeRetry(res *puddle.Resource[*TransportClient], err error) (needsRetry bool) {
+func releaseMaybeRetry(res *puddle.Resource[*TransportClient], err error, responses ...*Response) (needsRetry bool) {
 	if err != nil {
 		// Always destroy the connection resource on any error during a call.
 		// This ensures potentially corrupted connections are not reused.
@@ -262,6 +262,13 @@ func releaseMaybeRetry(res *puddle.Resource[*TransportClient], err error) (needs
 
 		// Return here so we dont release a destroyed
 		return false
+	}
+
+	for _, response := range responses {
+		if response != nil && errors.Is(response.Error, ErrMessageTooLarge) {
+			res.Destroy()
+			return false
+		}
 	}
 
 	// No error occurred, release the resource back to the pool for reuse.
@@ -304,7 +311,7 @@ func (cp *ClientPool) Call(ctx context.Context, req *Request) (resp *Response, e
 
 		resp, err = client.Value().Call(ctx, req)
 
-		if needsRetry := releaseMaybeRetry(client, err); needsRetry {
+		if needsRetry := releaseMaybeRetry(client, err, resp); needsRetry {
 			continue
 		}
 
@@ -332,7 +339,7 @@ func (cp *ClientPool) CallBatch(ctx context.Context, req Batch[*Request]) (resp 
 
 		resp, err = client.Value().CallBatch(ctx, req)
 
-		if needsRetry := releaseMaybeRetry(client, err); needsRetry {
+		if needsRetry := releaseMaybeRetry(client, err, resp...); needsRetry {
 			continue
 		}
 
@@ -359,7 +366,7 @@ func (cp *ClientPool) CallRaw(ctx context.Context, req RawRequest) (resp *Respon
 
 		resp, err = client.Value().CallRaw(ctx, req)
 
-		if needsRetry := releaseMaybeRetry(client, err); needsRetry {
+		if needsRetry := releaseMaybeRetry(client, err, resp); needsRetry {
 			continue
 		}
 
