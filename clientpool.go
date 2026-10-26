@@ -265,7 +265,7 @@ func releaseMaybeRetry(res *puddle.Resource[*TransportClient], err error, respon
 	}
 
 	for _, response := range responses {
-		if response != nil && errors.Is(response.Error, ErrMessageTooLarge) {
+		if isOversizedRejection(response) {
 			res.Destroy()
 			return false
 		}
@@ -275,6 +275,10 @@ func releaseMaybeRetry(res *puddle.Resource[*TransportClient], err error, respon
 	res.Release()
 
 	return false // No retry needed
+}
+
+func isOversizedRejection(resp *Response) bool {
+	return resp != nil && resp.ID.IsNull() && !resp.Error.IsZero() && resp.Error.Code == ErrMessageTooLarge.Code
 }
 
 // Call acquires a client connection from the pool, sends the request using [Client.Call],
@@ -416,6 +420,9 @@ func (cp *ClientPool) CallRawWithTimeout(ctx context.Context, timeout time.Durat
 //	if err != nil {
 //	    log.Printf("Notify failed: %v", err)
 //	}
+//
+// An oversized notification may cause the next call on its connection to receive
+// the server’s message-too-large error; use Call when exact attribution matters.
 func (cp *ClientPool) Notify(ctx context.Context, notify *Notification) (err error) {
 	for range cp.retries {
 		if cerr := ctx.Err(); cerr != nil {
@@ -443,6 +450,8 @@ func (cp *ClientPool) Notify(ctx context.Context, notify *Notification) (err err
 // using [Client.NotifyBatch].
 // Handles retries similarly to [ClientPool.Notify].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
+// An oversized notification may cause the next call on its connection to receive
+// the server’s message-too-large error; use Call when exact attribution matters.
 func (cp *ClientPool) NotifyBatch(ctx context.Context, notify Batch[*Notification]) (err error) {
 	for range cp.retries {
 		if cerr := ctx.Err(); cerr != nil {
@@ -470,6 +479,8 @@ func (cp *ClientPool) NotifyBatch(ctx context.Context, notify Batch[*Notificatio
 // using [Client.NotifyRaw].
 // Handles retries similarly to [ClientPool.Notify].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
+// An oversized notification may cause the next call on its connection to receive
+// the server’s message-too-large error; use Call when exact attribution matters.
 func (cp *ClientPool) NotifyRaw(ctx context.Context, notify RawNotification) (err error) {
 	for range cp.retries {
 		if cerr := ctx.Err(); cerr != nil {

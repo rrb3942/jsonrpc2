@@ -252,6 +252,9 @@ func (c *TransportClient) CallRawWithTimeout(ctx context.Context, timeout time.D
 //	if err != nil {
 //	    log.Printf("Notify failed: %v", err) // Log error, but don't expect a response error
 //	}
+//
+// An oversized notification may cause the next call on this connection to receive
+// the server’s message-too-large error; use Call when exact attribution matters.
 func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 	if _, err := c.call(ctx, n, true); err != nil {
 		return err
@@ -272,6 +275,9 @@ func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 //	batchNotif.Add(notif1, notif2)
 //	err := client.NotifyBatch(context.Background(), batchNotif)
 //	// ... handle potential send error ...
+//
+// An oversized notification may cause the next call on this connection to receive
+// the server’s message-too-large error; use Call when exact attribution matters.
 func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification]) error {
 	if _, err := c.call(ctx, n, true); err != nil {
 		return err
@@ -289,6 +295,9 @@ func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification
 //	rawNotif := jsonrpc2.RawNotification(rawJSON)
 //	err := client.NotifyRaw(context.Background(), rawNotif)
 //	// ... handle potential send error ...
+//
+// An oversized notification may cause the next call on this connection to receive
+// the server’s message-too-large error; use Call when exact attribution matters.
 func (c *TransportClient) NotifyRaw(ctx context.Context, n RawNotification) error {
 	if _, err := c.call(ctx, json.RawMessage(n), true); err != nil {
 		return err

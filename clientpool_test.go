@@ -1083,3 +1083,44 @@ func TestClientPool_CallWithTimeout(t *testing.T) {
 	// The error comes from the encodeFunc context check
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+func TestPoolReusesConnectionForApplicationMessageTooLarge(t *testing.T) {
+	var dials atomic.Int32
+
+	pool, cleanup := setupTestPool(t, ClientPoolConfig{MaxSize: 1}, func(_ context.Context, _ string) (*TransportClient, error) {
+		dials.Add(1)
+
+		mock := &mockPoolClient{decodeFunc: func(_ context.Context, v any) error {
+			return json.Unmarshal([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"Message too large"}}`), v)
+		}}
+
+		return NewTransportClient(mock, mock), nil
+	})
+	defer cleanup()
+
+	for range 2 {
+		resp, err := pool.Call(t.Context(), NewRequest(int64(1), "test"))
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.ErrorIs(t, resp.Error, ErrMessageTooLarge)
+	}
+
+	assert.EqualValues(t, 1, dials.Load())
+}
+
+func TestOversizedRejectionCheck(t *testing.T) {
+	resp := NewResponseError(ErrMessageTooLarge)
+	assert.True(t, isOversizedRejection(resp))
+
+	var matched bool
+
+	assert.Zero(t, testing.AllocsPerRun(100, func() { matched = isOversizedRejection(resp) }))
+	assert.True(t, matched)
+	assert.False(t, isOversizedRejection(nil))
+
+	resp.ID = NewID(int64(1))
+	assert.False(t, isOversizedRejection(resp))
+	resp.ID = NewNullID()
+	resp.Error = Error{}
+	assert.False(t, isOversizedRejection(resp))
+}
