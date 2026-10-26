@@ -13,6 +13,11 @@ var (
 	ErrInvalidParams    = NewError(-32602, "Invalid params")    // Invalid method parameter(s).
 	ErrInternalError    = NewError(-32603, "Internal error")    // Internal JSON-RPC error.
 	ErrServerOverloaded = NewError(-32000, "Server overloaded") // Reserved for implementation-defined server-errors (-32000 to -32099).
+
+	// ErrMessageTooLarge is sent best-effort before a stream closes. If excess request
+	// data exceeds socket buffers, the client write may reset before reading the reply;
+	// clients must still treat a plain connection error as a transport failure.
+	ErrMessageTooLarge = NewError(-32001, "Message too large")
 )
 
 // Error represents a JSON-RPC 2.0 error object as defined in the specification.
@@ -43,9 +48,9 @@ type Error struct {
 //
 // Example:
 //
-//	appErr := jsonrpc2.NewError(-32001, "Application specific error")
+//	appErr := jsonrpc2.NewError(-32002, "Application specific error")
 //	fmt.Printf("Code: %d, Message: %s\n", appErr.Code, appErr.Message)
-//	// Output: Code: -32001, Message: Application specific error
+//	// Output: Code: -32002, Message: Application specific error
 func NewError(code int64, msg string) Error {
 	return Error{present: true, Code: code, Message: msg}
 }

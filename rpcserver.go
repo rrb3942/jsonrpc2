@@ -364,6 +364,7 @@ func (rp *RPCServer) Close() error {
 //     For packet-based decoders, Run continues processing subsequent packets.
 //   - JSON type errors ([json.UnmarshalTypeError]): A JSON-RPC Invalid Request error
 //     response is sent. Run continues processing as the stream/packet state is likely recoverable.
+//   - [ErrJSONTooLarge]: A Message too large response is sent best-effort and Run returns.
 //   - Other decoding errors: Run returns the error.
 //
 // Shutdown:
@@ -408,6 +409,13 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 		// Decode the next message. DecodeFrom handles context cancellation/timeouts internally.
 		from, err = rp.decoder.DecodeFrom(sctx, &buf)
 		if err != nil {
+			if errors.Is(err, ErrJSONTooLarge) {
+				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrMessageTooLarge), from)
+				rp.Callbacks.runOnDecodingError(sctx, buf, err)
+
+				return
+			}
+
 			var syntaxError *json.SyntaxError
 			// Handle specific JSON parsing errors.
 			if errors.As(err, &syntaxError) {

@@ -8,11 +8,6 @@ import (
 	"net/http"
 )
 
-var (
-	// errMaxBytes is used for type assertion to check for http.MaxBytesError.
-	errMaxBytes = &http.MaxBytesError{}
-)
-
 // HTTPHandler adapts a jsonrpc2 [Handler] to the standard [net/http.Handler] interface.
 // It allows serving JSON-RPC 2.0 requests over HTTP.
 //
@@ -83,7 +78,7 @@ func NewHTTPHandler(handler Handler) *HTTPHandler {
 //  8. Handles potential errors:
 //     - EOF is ignored (normal end of request).
 //     - UnexpectedEOF (often malformed JSON) results in a JSON-RPC Parse Error response.
-//     - MaxBytesError results in a 413 Request Entity Too Large response.
+//     - ErrJSONTooLarge or MaxBytesError results in a 413 response with a JSON-RPC error.
 //     - Other errors result in a 500 Internal Server Error response.
 //  9. Writes the JSON-RPC response (if any) from the internal buffer to the http.ResponseWriter.
 //  10. If no response was generated (e.g., for Notifications), responds with 204 No Content.
@@ -132,11 +127,14 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 	// Ignore io.EOF which signifies a clean end of the request stream.
 	if err != nil && !errors.Is(err, io.EOF) {
 		switch {
-		// Check for maxbytes first, as it could also trigger UnexpectedEOF
-		case errors.As(err, &errMaxBytes):
-			// Request body exceeded the MaxBytes limit.
+		case errors.Is(err, ErrJSONTooLarge) || isMaxBytesError(err):
+			buffer.Reset()
+
+			if buf, merr := Marshal(NewResponseError(ErrMessageTooLarge)); merr == nil {
+				_, _ = buffer.Write(buf)
+			}
+
 			resp.WriteHeader(http.StatusRequestEntityTooLarge)
-			return // Stop processing, header already sent.
 		case errors.Is(err, io.ErrUnexpectedEOF):
 			// We may have some writes to buffer here, but those writes are for fully parsed objects.
 			// It is unclear if we should drop those responses or respond with what we have plus an
@@ -161,4 +159,9 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		// 10. Handle No Content (e.g., for notifications or successful batches with no responses)
 		resp.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func isMaxBytesError(err error) bool {
+	_, ok := errors.AsType[*http.MaxBytesError](err)
+	return ok
 }

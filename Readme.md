@@ -129,6 +129,10 @@ func main() {
 }
 ```
 
+## Message size limits
+
+Servers reject requests exceeding a configured decoder limit with JSON-RPC error `ErrMessageTooLarge` (code -32001). HTTP also returns status 413 when `MaxBytes` is exceeded. Stream replies are best-effort: a sufficiently large request may reset the connection before the client reads the response, so a plain connection error remains a transport failure.
+
 ## License
 
 MIT
