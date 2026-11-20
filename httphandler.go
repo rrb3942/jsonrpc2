@@ -18,6 +18,7 @@ import (
 //   - MaxBytes: A limit on the request body size (in bytes). Defaults to 0 (no limit).
 //
 // During request processing, HTTPHandler automatically:
+//   - Rejects any method other than POST with 405 Method Not Allowed and an "Allow: POST" header.
 //   - Validates the "Content-Type" header is "application/json".
 //   - Sets the "Content-Type" header of the response to "application/json".
 //   - Injects the [*http.Request] into the request context using the [CtxHTTPRequest] key.
@@ -67,33 +68,42 @@ func NewHTTPHandler(handler Handler) *HTTPHandler {
 // It implements the [net/http.Handler] interface.
 //
 // The method performs the following steps:
-//  1. Checks if the request "Content-Type" is "application/json". Responds with 415 Unsupported Media Type if not.
-//  2. Sets the response "Content-Type" to "application/json".
-//  3. If MaxBytes > 0, wraps the request body with http.MaxBytesReader.
-//  4. Creates an internal, short-lived [RPCServer] configured with the handler's NewDecoder, NewEncoder, and Handler.
+//  1. Rejects any method other than POST with 405 Method Not Allowed and an "Allow: POST" header.
+//  2. Checks if the request "Content-Type" is "application/json". Responds with 415 Unsupported Media Type if not.
+//  3. Sets the response "Content-Type" to "application/json".
+//  4. If MaxBytes > 0, wraps the request body with http.MaxBytesReader.
+//  5. Creates an internal, short-lived [RPCServer] configured with the handler's NewDecoder, NewEncoder, and Handler.
 //     This server runs synchronously (NoRoutines=true, SerialBatch=true) suitable for a single HTTP request/response cycle.
-//  5. Creates a new context derived from the request context, adding the *http.Request using the CtxHTTPRequest key.
-//  6. If a Binder is configured, calls its Bind method.
-//  7. Runs the internal RPCServer to process the request body.
-//  8. Handles potential errors:
+//  6. Creates a new context derived from the request context, adding the *http.Request using the CtxHTTPRequest key.
+//  7. If a Binder is configured, calls its Bind method.
+//  8. Runs the internal RPCServer to process the request body.
+//  9. Handles potential errors:
 //     - EOF is ignored (normal end of request).
 //     - UnexpectedEOF (often malformed JSON) results in a JSON-RPC Parse Error response.
 //     - ErrJSONTooLarge or MaxBytesError results in a 413 response with a JSON-RPC error.
 //     - Other errors result in a 500 Internal Server Error response.
-//  9. Writes the JSON-RPC response (if any) from the internal buffer to the http.ResponseWriter.
-//  10. If no response was generated (e.g., for Notifications), responds with 204 No Content.
+//  10. Writes the JSON-RPC response (if any) from the internal buffer to the http.ResponseWriter.
+//  11. If no response was generated (e.g., for Notifications), responds with 204 No Content.
 func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
-	// 1. Check Content-Type
+	// 1. Check request method
+	if req.Method != http.MethodPost {
+		resp.Header().Set("Allow", http.MethodPost)
+		resp.WriteHeader(http.StatusMethodNotAllowed)
+
+		return
+	}
+
+	// 2. Check Content-Type
 	if req.Header.Get("Content-Type") != "application/json" {
 		resp.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
 
-	// 2. Set Response Content-Type
+	// 3. Set Response Content-Type
 	resp.Header().Set("Content-Type", "application/json")
 
 	body := req.Body
-	// 3. Apply MaxBytes limit
+	// 4. Apply MaxBytes limit
 	if h.MaxBytes > 0 {
 		body = http.MaxBytesReader(resp, body, h.MaxBytes)
 	}
@@ -102,28 +112,28 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 	// while potentially still reading req.Body can cause issues.
 	var buffer bytes.Buffer
 
-	// 4. Create internal RPCServer
+	// 5. Create internal RPCServer
 	// Configure for synchronous execution suitable for HTTP request handling.
 	rpcServer := NewStreamServer(h.NewDecoder(body), h.NewEncoder(&buffer), h.handler)
 	rpcServer.NoRoutines = true  // Handle requests sequentially in the current goroutine.
 	rpcServer.SerialBatch = true // Process batch requests serially.
 	rpcServer.WaitOnClose = true // Ensure Run waits for processing to complete.
 
-	// 5. Create context with HTTP request
+	// 6. Create context with HTTP request
 	sctx, stop := context.WithCancelCause(context.WithValue(req.Context(), CtxHTTPRequest, req))
 	defer stop(nil) // Ensure context cancellation is signaled on exit.
 
-	// 6. Call Binder if configured
+	// 7. Call Binder if configured
 	if h.Binder != nil {
 		// The binder might further configure the server or manage its lifecycle
 		// within the scope of this request.
 		h.Binder.Bind(sctx, rpcServer, stop)
 	}
 
-	// 7. Run the RPC server to process the request body
+	// 8. Run the RPC server to process the request body
 	err := rpcServer.Run(sctx)
 
-	// 8. Handle errors
+	// 9. Handle errors
 	// Ignore io.EOF which signifies a clean end of the request stream.
 	if err != nil && !errors.Is(err, io.EOF) {
 		switch {
@@ -151,12 +161,12 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	// 9. Write response from buffer
+	// 10. Write response from buffer
 	if buffer.Len() > 0 {
 		// Flush the buffered response (either successful result or Parse Error) to the client.
 		_, _ = buffer.WriteTo(resp)
 	} else {
-		// 10. Handle No Content (e.g., for notifications or successful batches with no responses)
+		// 11. Handle No Content (e.g., for notifications or successful batches with no responses)
 		resp.WriteHeader(http.StatusNoContent)
 	}
 }

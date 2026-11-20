@@ -348,6 +348,43 @@ func executeRequest(t *testing.T, h http.Handler, method, path, contentType stri
 	return rr
 }
 
+func TestHTTPHandler_ServeHTTP_MethodNotAllowed(t *testing.T) {
+	methods := []string{
+		http.MethodGet,
+		http.MethodPut,
+		http.MethodDelete,
+		http.MethodPatch,
+		http.MethodHead,
+		http.MethodOptions,
+		"PROPFIND",
+	}
+	for _, method := range methods {
+		t.Run(method, func(t *testing.T) {
+			called := false
+			handler := NewHTTPHandler(NewFuncHandler(func(_ context.Context, _ *Request) (any, error) {
+				called = true
+				return "pong", nil
+			}))
+
+			rr := executeRequest(t, handler, method, "/", "application/json", strings.NewReader(reqPingBody))
+
+			assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
+			assert.Equal(t, []string{"POST"}, rr.Header().Values("Allow"))
+			assert.Empty(t, rr.Body.String())
+			assert.False(t, called)
+		})
+	}
+}
+
+func TestHTTPHandler_ServeHTTP_MethodCheckedBeforeContentType(t *testing.T) {
+	handler := NewHTTPHandler(NewFuncHandler(testHandler))
+
+	rr := executeRequest(t, handler, http.MethodGet, "/", "", nil)
+
+	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
+	assert.Equal(t, "POST", rr.Header().Get("Allow"))
+}
+
 func TestHTTPHandler_ServeHTTP_DirectCall(t *testing.T) {
 	handler := NewHTTPHandler(NewFuncHandler(testHandler))
 
