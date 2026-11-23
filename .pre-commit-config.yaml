@@ -4,13 +4,23 @@ repos:
     hooks:
     -   id: go-fmt
     -   id: go-build-mod
--   repo: https://github.com/golangci/golangci-lint
-    rev: v2.15.0
+# Uses the system golangci-lint (v2, config in .golangci.yml) so pre-commit
+# runs the same binary as the shell.
+-   repo: local
     hooks:
     -   id: golangci-lint
+        name: golangci-lint
         entry: golangci-lint run
+        language: system
+        types: [go]
+        # golangci-lint resolves packages itself; feeding it changed filenames
+        # makes it lint only those files and miss cross-file issues.
+        pass_filenames: false
 -   repo: https://github.com/crate-ci/typos
-    rev: v1.51.1
+    rev: v1.52.2
     hooks:
+    # Upstream's default args include --write-changes; overriding them makes the
+    # hook report only. --force-exclude applies exclusions to the files passed in.
     -   id: typos
+        args: [--force-exclude]
         exclude: '.golangci.yml'
