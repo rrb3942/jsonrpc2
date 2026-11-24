@@ -9,8 +9,8 @@ import (
 // in JSON-RPC 2.0 requests and responses.
 const ProtocolVersion = "2.0"
 
-// ErrWrongProtocolVersion is returned by [Version.UnmarshalJSON] when the "jsonrpc"
-// field is present but does not contain the exact string "2.0".
+// ErrWrongProtocolVersion identifies an incorrect version string or a server request
+// with a missing "jsonrpc" member.
 var ErrWrongProtocolVersion = errors.New("wrong protocol version for jsonrpc2")
 
 // errWrongProtoVerDecode wraps ErrWrongProtocolVersion for internal use during decoding.
@@ -30,9 +30,8 @@ type Version struct {
 	present bool
 }
 
-// IsValid returns true if the Version was successfully unmarshaled from the
-// JSON string `"2.0"`. A zero-value Version or one unmarshaled from incorrect
-// data will return false.
+// IsValid reports whether the Version has been successfully unmarshaled from
+// the JSON string `"2.0"`. The zero value is invalid.
 func (v *Version) IsValid() bool {
 	return v.present
 }

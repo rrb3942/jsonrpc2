@@ -177,13 +177,19 @@ func NewRPCServerFromPacket(rw net.PacketConn, handler Handler) *RPCServer {
 }
 
 // handleRequest processes a single raw JSON-RPC request message.
-// It unmarshals the request, calls the handler, and prepares the response object.
-// It handles panics from the handler and converts errors/results into Response objects.
-// Returns nil for notifications.
+// It validates the request before calling the handler and returns nil for valid notifications.
+// It handles panics from the handler and converts errors and results into Response objects.
 func (rp *RPCServer) handleRequest(ctx context.Context, rpc json.RawMessage) (res any) {
 	var req Request
 
 	err := rp.decoder.Unmarshal(rpc, &req)
+	if err == nil {
+		err = checkRequestMembers(rpc)
+		if err == nil && !req.Jsonrpc.IsValid() {
+			err = errRequestVersion
+		}
+	}
+
 	if err != nil {
 		rp.Callbacks.runOnDecodingError(ctx, rpc, err)
 

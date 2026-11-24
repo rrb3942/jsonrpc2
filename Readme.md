@@ -6,7 +6,7 @@
 
 ## Overview
 
-This library facilitates communication between clients and servers using JSON-RPC 2.0. It adheres strictly to the specification and is **not compatible with JSON-RPC 1.0**. The core design focuses on a clear client-server architecture. Bi-directional communication (server initiating requests to the client) is not currently supported.
+This library facilitates communication between clients and servers using JSON-RPC 2.0. It is **not compatible with JSON-RPC 1.0**. The core design focuses on a clear client-server architecture. Bi-directional communication (server initiating requests to the client) is not currently supported.
 
 ## Features
 
@@ -14,6 +14,7 @@ This library facilitates communication between clients and servers using JSON-RP
     *   Stream-based connections (`net.Conn` like TCP, Unix sockets) via `Server.Serve` and `Client`.
     *   Packet-based connections (`net.PacketConn` like UDP, Unix datagram) via `Server.ServePacket` and `Client`.
     *   HTTP(S) via `HTTPHandler` for servers and `NewHTTPBridge` for clients.
+*   **Request Validation**: Servers require `"jsonrpc":"2.0"` and a string `method`. They reject case variants of the four standard request member names with `-32600 Invalid Request` and a null ID. Other extension members are accepted.
 *   **Extensible**: Easily integrate custom logic:
     *   **Pluggable JSON Libraries**: Replace the standard `encoding/json` by overriding package-level variables (`Marshal`, `Unmarshal`, `NewJSONEncoder`, `NewJSONDecoder`). Use libraries like `github.com/bytedance/sonic` or others.
     *   **Custom Encoders/Decoders**: Implement the `Encoder`, `Decoder`, `PacketEncoder`, or `PacketDecoder` interfaces for fine-grained control over message processing and transport interaction.

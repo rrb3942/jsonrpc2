@@ -7,7 +7,8 @@ import (
 // Request represents a JSON-RPC 2.0 request object sent from a client to a server.
 // It includes the JSON-RPC version ([Request.Jsonrpc]), the method to be invoked ([Request.Method]),
 // optional parameters ([Request.Params]), and an ID ([Request.ID]) used to correlate requests and responses.
-// If the [Request.ID] is omitted, the request is treated as a [Notification].
+// The server requires "jsonrpc" and "method" before dispatching a request.
+// If the [Request.ID] is omitted from a valid request, the server treats it as a [Notification].
 //
 //nolint:govet // We want the field order to match spec examples for clarity, even if not strictly required.
 type Request struct {

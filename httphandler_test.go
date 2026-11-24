@@ -408,6 +408,54 @@ func TestHTTPHandler_ServeHTTP_DirectCall(t *testing.T) {
 	assert.Equal(t, "pong", result)
 }
 
+func TestHTTPHandler_ServeHTTP_InvalidRequestEnvelope(t *testing.T) {
+	called := false
+	handler := NewHTTPHandler(NewFuncHandler(func(context.Context, *Request) (any, error) {
+		called = true
+		return "pong", nil
+	}))
+	body := `{"jsonrpc":"2.0","Method":"ping"}`
+	rr := executeRequest(t, handler, http.MethodPost, "/rpc", "application/json", strings.NewReader(body))
+	assert.False(t, called, "ServeHTTP(%s) called handler", body)
+	assert.Equal(t, http.StatusOK, rr.Code, "ServeHTTP(%s)", body)
+	assert.JSONEq(t, `{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request",`+
+		`"data":"jsonrpc2: decoding error: incorrect case for request member name"},"id":null}`, rr.Body.String(), "ServeHTTP(%s)", body)
+}
+
+func TestHTTPHandler_ServeHTTP_BatchWithInvalidRequests(t *testing.T) {
+	var methods []string
+
+	handler := NewHTTPHandler(NewFuncHandler(func(_ context.Context, req *Request) (any, error) {
+		methods = append(methods, req.Method)
+		return "pong", nil
+	}))
+	body := `[
+		{"jsonrpc":"2.0","method":"ping","id":1},
+		{"method":"missing version","id":2},
+		{"jsonrpc":"2.0","method":null},
+		{"jsonrpc":"2.0","method":"notify"},
+		{"jsonrpc":"2.0","method":"ping","id":3}
+	]`
+	rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(body))
+	assert.Equal(t, http.StatusOK, rr.Code, "ServeHTTP(%s)", body)
+	assert.Equal(t, []string{"ping", "notify", "ping"}, methods, "ServeHTTP(%s) dispatched methods", body)
+
+	var responses []Response
+
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &responses), "ServeHTTP(%s) response", body)
+	require.Len(t, responses, 4, "ServeHTTP(%s) responses", body)
+
+	for _, i := range []int{1, 2} {
+		assert.True(t, responses[i].ID.IsNull(), "response %d ID", i)
+		assert.ErrorIs(t, responses[i].Error, ErrInvalidRequest, "response %d", i)
+	}
+
+	assert.Equal(t, NewID(json.Number("1")), responses[0].ID)
+	assert.Equal(t, NewID(json.Number("3")), responses[3].ID)
+	assert.Equal(t, `"pong"`, string(responses[0].Result.RawMessage()))
+	assert.Equal(t, `"pong"`, string(responses[3].Result.RawMessage()))
+}
+
 func TestHTTPHandler_ServeHTTP_NoBodyResponse(t *testing.T) {
 	// Handler that returns nothing successfully (like a notification handler, but with an ID)
 	nullHandler := func(_ context.Context, _ *Request) (any, error) {

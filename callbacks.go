@@ -48,9 +48,9 @@ type Callbacks struct {
 	OnExit func(ctx context.Context, err error)
 
 	// OnDecodingError is called when the server fails to decode an incoming message
-	// into a valid JSON-RPC Request or Batch structure.
-	// The `raw` parameter contains the raw JSON message that failed decoding (it might
-	// be incomplete or nil if the error occurred before reading any data).
+	// or rejects an invalid JSON-RPC request object.
+	// The `raw` parameter can contain a complete request object rejected during
+	// validation, or it can be incomplete or nil when decoding fails.
 	// The `err` parameter provides details about the decoding failure (e.g.,
 	// JSON syntax error, invalid structure).
 	OnDecodingError func(ctx context.Context, raw json.RawMessage, err error)
