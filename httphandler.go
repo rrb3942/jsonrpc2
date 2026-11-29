@@ -18,10 +18,11 @@ import (
 //   - Accepts POST with an application/json media type and an optional UTF-8 charset.
 //     Other media type parameters are ignored.
 //   - Reads through EOF to verify a single JSON value before dispatch.
-//     MaxBytes and any configured decoder read limit bound the read. With neither
-//     limit in place, the read is unbounded. Set MaxBytes for untrusted clients.
-//     Read time can be bounded by [http.Server.ReadTimeout],
-//     [http.ResponseController.SetReadDeadline], or a configured decoder idle timeout.
+//     MaxBytes bounds the entire body. A [StreamDecoder] limit bounds each decode,
+//     so the value and EOF check can read up to twice that limit in total. With
+//     neither limit in place, the read is unbounded. Set MaxBytes for untrusted clients.
+//     Read time can be bounded by [http.Server.ReadTimeout] or
+//     [http.ResponseController.SetReadDeadline].
 //   - Uses a per-request [RPCServer] configured for synchronous, serial processing,
 //     with the configured NewDecoder, NewEncoder, MaxBatch, and RejectNotifications.
 //   - Makes the [*http.Request] available through [CtxHTTPRequest] and lets the Binder
@@ -82,15 +83,17 @@ func NewHTTPHandler(handler Handler) *HTTPHandler {
 //  4. Adds the HTTP request to the context using [CtxHTTPRequest] and decodes the body using
 //     NewDecoder, applying MaxBytes if positive. Exceeding either read limit yields 413
 //     with a JSON-RPC Message too large error. Other body read failures yield 400 with no body.
-//  5. Requires a single JSON value followed by EOF. An empty, malformed, or multi-value body
-//     yields 200 with a JSON-RPC Parse error, without dispatching any calls.
+//  5. Requires a single JSON value followed by EOF. Empty and multi-value bodies
+//     yield 200 with a JSON-RPC Parse error. Malformed bodies also yield a Parse
+//     error if the decoder reports [*json.SyntaxError] or [io.ErrUnexpectedEOF],
+//     as encoding/json does. Other syntax errors yield 400. These rejections
+//     occur before dispatch.
 //  6. Creates an [RPCServer] over the validated value and the configured encoder. The server runs
 //     synchronously with serial batches and waits for processing to finish on close.
 //  7. Copies MaxBatch and RejectNotifications onto the server, then calls the Binder if set.
 //     If the Binder's context is canceled when Bind returns, responds with 500 and no body.
-//  8. Runs the RPCServer. EOF is ignored. [ErrJSONTooLarge] yields 413 with a JSON-RPC
-//     Message too large error. Other errors yield 500.
-//  9. Writes the buffered JSON-RPC response, or returns 204 if no response was generated.
+//  8. Runs the RPCServer and writes the buffered JSON-RPC response, or returns 204
+//     if no response was generated.
 func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		resp.Header().Set("Allow", http.MethodPost)
@@ -147,15 +150,7 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	if err := rpcServer.Run(sctx); err != nil && !errors.Is(err, io.EOF) {
-		if errors.Is(err, ErrJSONTooLarge) {
-			writeHTTPRPCError(resp, http.StatusRequestEntityTooLarge, ErrMessageTooLarge)
-		} else {
-			resp.WriteHeader(http.StatusInternalServerError)
-		}
-
-		return
-	}
+	_ = rpcServer.Run(sctx)
 
 	if buffer.Len() > 0 {
 		_, _ = buffer.WriteTo(resp)
@@ -165,7 +160,8 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 }
 
 // checkHTTPDecode writes a rejection when the decoder does not return the
-// expected value or EOF. Size errors take precedence over joined EOF errors.
+// expected value or EOF. Check size errors first because StreamDecoder maps
+// limit-hit EOFs to ErrJSONTooLarge and can join errors.
 func checkHTTPDecode(resp http.ResponseWriter, err error, wantEOF bool) bool {
 	if errors.Is(err, ErrJSONTooLarge) || isMaxBytesError(err) {
 		writeHTTPRPCError(resp, http.StatusRequestEntityTooLarge, ErrMessageTooLarge)
@@ -176,8 +172,8 @@ func checkHTTPDecode(resp http.ResponseWriter, err error, wantEOF bool) bool {
 		return true
 	}
 
-	_, syntaxError := errors.AsType[*json.SyntaxError](err)
-	if err == nil || syntaxError || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	_, isSyntax := errors.AsType[*json.SyntaxError](err)
+	if err == nil || isSyntax || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		writeHTTPRPCError(resp, http.StatusOK, ErrParseError)
 	} else {
 		resp.WriteHeader(http.StatusBadRequest)
@@ -198,23 +194,15 @@ func (d *oneShotDecoder) Decode(_ context.Context, v any) error {
 		return io.EOF
 	}
 
-	raw := d.raw
+	//nolint:errcheck // RPCServer.Run always passes a *json.RawMessage.
+	*v.(*json.RawMessage) = d.raw
 	d.raw = nil
 
-	if target, ok := v.(*json.RawMessage); ok {
-		*target = raw
-		return nil
-	}
-
-	return d.Unmarshal(raw, v)
+	return nil
 }
 
 func (d *oneShotDecoder) Close() error {
-	if closer, ok := d.Decoder.(io.Closer); ok {
-		return closer.Close()
-	}
-
-	return nil
+	return (&decoderShim{Decoder: d.Decoder}).Close()
 }
 
 func isJSONMediaType(value string) bool {

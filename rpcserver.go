@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	batchLimitErrorData            = "batch exceeds the server's batch size limit"
-	notificationsRejectedErrorData = "notifications are not accepted"
+	batchLimitErrorData           = "batch exceeds the server's batch size limit"
+	notificationRejectedErrorData = "notifications are not accepted"
 )
 
 // RPCServer represents a single JSON-RPC 2.0 server instance that handles requests
@@ -208,7 +208,7 @@ func (rp *RPCServer) handleRequest(ctx context.Context, rpc json.RawMessage) (re
 	}
 
 	if rp.RejectNotifications && req.IsNotification() {
-		return &Response{ID: NewNullID(), Error: ErrInvalidRequest.WithData(notificationsRejectedErrorData)}
+		return NewResponseError(ErrInvalidRequest.WithData(notificationRejectedErrorData))
 	}
 
 	// Catch panics from inside the handler
@@ -276,11 +276,12 @@ func (rp *RPCServer) runRequests(ctx context.Context, raw json.RawMessage, from 
 
 	overLimit := rp.MaxBatch > 0 && len(objs) > rp.MaxBatch
 	if len(objs) == 0 || overLimit {
-		resp := &Response{ID: NewNullID(), Error: ErrInvalidRequest}
+		rpcErr := ErrInvalidRequest
 		if overLimit {
-			resp.Error = ErrInvalidRequest.WithData(batchLimitErrorData)
+			rpcErr = rpcErr.WithData(batchLimitErrorData)
 		}
 
+		resp := NewResponseError(rpcErr)
 		if err := rp.encoder.EncodeTo(ctx, resp, from); err != nil {
 			rp.Callbacks.runOnEncodingError(ctx, resp, err)
 		}

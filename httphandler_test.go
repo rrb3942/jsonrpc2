@@ -295,24 +295,39 @@ func (r *countingWhitespaceReader) Read(p []byte) (int, error) {
 func TestHTTPHandler_ServeHTTP_DecoderLimitBoundsRead(t *testing.T) {
 	const limit = 64
 
-	var calls atomic.Int32
+	for _, tc := range []struct {
+		name    string
+		prefix  string
+		decodes int64
+	}{
+		{name: "value", decodes: 1},
+		{name: "EOF check", prefix: reqPingBody, decodes: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
 
-	handler := NewHTTPHandler(countingPingHandler(&calls))
-	handler.NewDecoder = func(r io.Reader) Decoder {
-		dec := NewStreamDecoder(r)
-		dec.SetLimit(limit)
+			handler := NewHTTPHandler(countingPingHandler(&calls))
+			handler.NewDecoder = func(r io.Reader) Decoder {
+				dec := NewStreamDecoder(r)
+				dec.SetLimit(limit)
 
-		return dec
+				return dec
+			}
+
+			whitespace := new(countingWhitespaceReader)
+			body := io.MultiReader(strings.NewReader(tc.prefix), whitespace)
+			rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", body)
+
+			assert.Equal(t, http.StatusRequestEntityTooLarge, rr.Code)
+			assert.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`, rr.Body.String())
+			assert.Zero(t, calls.Load())
+
+			// StreamDecoder uses io.LimitedReader with a fresh budget for each decode.
+			reads := int64(len(tc.prefix)) + whitespace.bytesRead
+			assert.Greater(t, reads, limit*(tc.decodes-1))
+			assert.LessOrEqual(t, reads, limit*tc.decodes)
+		})
 	}
-
-	body := new(countingWhitespaceReader)
-	rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", body)
-
-	assert.Equal(t, http.StatusRequestEntityTooLarge, rr.Code)
-	assert.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`, rr.Body.String())
-	assert.Zero(t, calls.Load())
-	// StreamDecoder uses io.LimitedReader, which requires no read-ahead slack.
-	assert.LessOrEqual(t, body.bytesRead, int64(limit))
 }
 
 func TestHTTPHandler_ServeHTTP_BodyReadError(t *testing.T) {
@@ -332,45 +347,35 @@ func TestHTTPHandler_ServeHTTP_Binder(t *testing.T) {
 
 	var boundCtx context.Context
 
+	bindCalls := 0
 	binder := func(ctx context.Context, server *RPCServer, _ context.CancelCauseFunc) {
+		bindCalls++
 		boundServer = server
 		boundCtx = ctx
-		// Example: Add a specific callback via binder
 		server.Callbacks.OnDecodingError = func(_ context.Context, _ json.RawMessage, e error) {
 			t.Logf("Binder OnDecodingError called: %v", e)
 		}
 	}
 
 	handler := NewHTTPHandler(NewFuncHandler(testHandler))
-	handler.Binder = NewFuncBinder(binder) // Use NewFuncBinder adapter
+	handler.Binder = NewFuncBinder(binder)
 
-	server := httptest.NewServer(handler)
-	defer server.Close()
-
-	// 1. Test successful request to ensure binder was called
-	resp, err := http.Post(server.URL, "application/json", strings.NewReader(reqPingBody))
-	require.NoError(t, err)
-	resp.Body.Close() // Close immediately, just checking status and binder call
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(reqPingBody))
+	assert.Equal(t, http.StatusOK, rr.Code)
 	require.NotNil(t, boundServer, "Binder was not called")
 	require.NotNil(t, boundCtx, "Binder was not called")
 	assert.NotNil(t, boundServer.Callbacks.OnDecodingError, "Callback set by binder is nil")
+	assert.Equal(t, 1, bindCalls)
 
-	// Check context value set by HTTPHandler
 	httpReqFromCtx, ok := boundCtx.Value(CtxHTTPRequest).(*http.Request)
 	require.True(t, ok, "CtxHTTPRequest not found in context passed to Binder")
-	assert.Equal(t, http.MethodPost, httpReqFromCtx.Method) // Check if it's the correct request
+	assert.Equal(t, http.MethodPost, httpReqFromCtx.Method)
 
-	// 2. Test if binder-set callback works (trigger decoding error)
 	reqBodyInvalid := `{"jsonrpc": "2.0", `
-	resp, err = http.Post(server.URL, "application/json", strings.NewReader(reqBodyInvalid))
-	require.NoError(t, err)
-
-	defer resp.Body.Close()
-	// Expecting OK status because the server handles the error and returns a JSON-RPC error response
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	// We can't easily assert that the specific log line appeared without more complex test setup,
-	// but we know the callback was set. If the test passes, it implies the binder logic ran.
+	rr = executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(reqBodyInvalid))
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}`, rr.Body.String())
+	assert.Equal(t, 1, bindCalls, "invalid body must not reach the Binder")
 }
 
 func TestHTTPHandler_ServeHTTP_ContextPropagation(t *testing.T) {
@@ -818,6 +823,48 @@ func TestHTTPHandler_ServeHTTP_BinderStop(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 	assert.Empty(t, rr.Body.String())
 	assert.Zero(t, calls.Load())
+}
+
+type closeCountingDecoder struct {
+	*StreamDecoder
+	closes int
+}
+
+func (d *closeCountingDecoder) Close() error {
+	d.closes++
+	return d.StreamDecoder.Close()
+}
+
+func TestHTTPHandler_ServeHTTP_DecoderClose(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		body       string
+		stop       bool
+		wantStatus int
+	}{
+		{name: "accepted", body: reqPingBody, wantStatus: http.StatusOK},
+		{name: "parse error", body: "{", wantStatus: http.StatusOK},
+		{name: "Binder stop", body: reqPingBody, stop: true, wantStatus: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := NewHTTPHandler(NewFuncHandler(testHandler))
+			dec := new(closeCountingDecoder)
+			handler.NewDecoder = func(r io.Reader) Decoder {
+				dec.StreamDecoder = NewStreamDecoder(r)
+				return dec
+			}
+
+			if tc.stop {
+				handler.Binder = NewFuncBinder(func(_ context.Context, _ *RPCServer, stop context.CancelCauseFunc) {
+					stop(errors.New("auth failed"))
+				})
+			}
+
+			rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(tc.body))
+			assert.Equal(t, tc.wantStatus, rr.Code)
+			assert.Equal(t, 1, dec.closes, "decoder Close calls")
+		})
+	}
 }
 
 func TestHTTPHandler_ServeHTTP_BatchContextPropagation(t *testing.T) {
