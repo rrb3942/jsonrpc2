@@ -10,6 +10,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +22,79 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type recordingPacketConn struct {
+	net.PacketConn
+	from   net.Addr
+	writes int
+}
+
+func (c *recordingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, from, err := c.PacketConn.ReadFrom(p)
+	c.from = from
+
+	return n, from, err
+}
+
+func (c *recordingPacketConn) WriteTo(p []byte, to net.Addr) (int, error) {
+	c.writes++
+	return c.PacketConn.WriteTo(p, to)
+}
+
+func TestRPCServer_PacketParseErrorWithoutSender(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unixgram sockets are unsupported on Windows")
+	}
+
+	for _, body := range []string{"{bad", "null", "true", "12", `"text"`} {
+		t.Run(body, func(t *testing.T) {
+			addr := &net.UnixAddr{Name: filepath.Join(t.TempDir(), "server"), Net: "unixgram"}
+			conn, err := net.ListenUnixgram(addr.Net, addr)
+			require.NoError(t, err)
+
+			defer conn.Close()
+
+			peer, err := net.DialUnix(addr.Net, nil, addr)
+			require.NoError(t, err)
+
+			defer peer.Close()
+
+			_, err = io.WriteString(peer, body)
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+			defer cancel()
+
+			stream := &recordingPacketConn{PacketConn: conn}
+			server := NewPacketServer(stream, NewFuncHandler(testHandler))
+			server.NoRoutines = true
+
+			var decodingErr, encodingErr error
+
+			server.Callbacks.OnDecodingError = func(_ context.Context, _ json.RawMessage, err error) {
+				decodingErr = err
+
+				cancel()
+			}
+			server.Callbacks.OnEncodingError = func(_ context.Context, _ any, err error) { encodingErr = err }
+
+			require.ErrorIs(t, server.Run(ctx), context.Canceled)
+
+			if body == "{bad" {
+				require.ErrorAs(t, decodingErr, new(*jsontext.SyntacticError))
+			} else {
+				require.ErrorIs(t, decodingErr, ErrParseError)
+			}
+
+			if stream.from != nil {
+				t.Skipf("the platform supplies address %v for an unnamed peer", stream.from)
+			}
+
+			assert.Zero(t, stream.writes)
+			assert.NoError(t, encodingErr)
+		})
+	}
+}
 
 // mockPacketConn simulates a net.PacketConn for testing.
 type mockPacketConn struct {

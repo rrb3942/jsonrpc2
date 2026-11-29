@@ -77,6 +77,7 @@ These changes apply to handlers and clients.
 - Invalid UTF-8 in a Go string is a marshal error. A handler result containing it gets no reply and goes to `OnEncodingError`; client params containing it fail to send.
 - Errors include `*jsontext.SyntacticError` and `*json.SemanticError` (from `encoding/json/v2`) for parsing and conversion, as well as transport errors and package sentinels.
 - `Data.MarshalJSON` marshals through encoding/json/v2. A decoded JSON `null` stays available as raw JSON, and `Data.Unmarshal` returns `ErrEmptyData` when the stored Go value is nil.
+- Handler results use pointer-receiver `MarshalJSON` methods. For example, returning `req.Params` invokes its method, while v0.1.x encoded it as `{}`.
 
 ### Client
 
@@ -85,6 +86,7 @@ These changes apply to handlers and clients.
 - For syntactically valid replies, rejected shapes give an error wrapping `ErrDecoding`, for example an array returned to `Call` or a boolean id.
 - Calls decode eligible `application/json` replies even on non-2xx statuses. A non-2xx response without an eligible, decodable reply gives an error wrapping `ErrHTTPResponse`. Notifications ignore the HTTP status.
 - `DialTransport` creates a client for the destination URI. Network transports dial immediately; HTTP connects on the first request, so the first HTTP request can still fail after a successful dial.
+- Datagram clients accept replies up to `DefaultPacketBufferSize` bytes. An oversized reply returns `ErrJSONTooLarge` on this and later calls. As in v0.1.x, replies arrive without matching IDs to requests, so a duplicate or stray datagram can be returned by a later call.
 - HTTP response bodies are read without a size limit, as with net/http's client.
 
 ### Build

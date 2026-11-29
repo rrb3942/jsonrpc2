@@ -2,18 +2,143 @@ package jsonrpc2
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDialTransport_DatagramReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		network string
+		size    int
+		rawConn bool
+	}{
+		{name: "udp4/short", network: "udp4", size: 77},
+		{name: "udp4/medium", network: "udp4", size: 300},
+		{name: "udp4/large", network: "udp4", size: 60 << 10},
+		{name: "udp4/limit", network: "udp4", size: DefaultPacketBufferSize},
+		{name: "udp4/raw_conn", network: "udp4", size: 300, rawConn: true},
+		{name: "unixgram/medium", network: "unixgram", size: 300},
+		{name: "unixgram/truncated", network: "unixgram", size: DefaultPacketBufferSize + 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.network == "unixgram" && runtime.GOOS == "windows" {
+				t.Skip("unixgram sockets are unsupported on Windows")
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+			defer cancel()
+
+			peer, client := datagramTestPair(ctx, t, tc.network, tc.rawConn)
+			require.NoError(t, peer.SetDeadline(time.Now().Add(serverTestTimeout)))
+
+			const (
+				prefix = `{"jsonrpc":"2.0","id":1,"result":"`
+				suffix = `"}`
+			)
+
+			result := strings.Repeat("x", tc.size-len(prefix)-len(suffix))
+			payload := prefix + result + suffix
+			oversized := tc.size > DefaultPacketBufferSize
+
+			if oversized {
+				// A valid prefix must not hide a truncation at the size limit.
+				payload = pingReply + strings.Repeat(" ", tc.size-len(pingReply))
+			}
+
+			sent := make(chan error, 1)
+
+			go func() {
+				var buf [256]byte
+
+				_, from, err := peer.ReadFrom(buf[:])
+				if err == nil {
+					_, err = peer.WriteTo([]byte(payload), from)
+				}
+
+				sent <- err
+			}()
+
+			reply, err := client.Call(ctx, NewRequest(int64(1), "ping"))
+			sendErr := <-sent
+
+			if errors.Is(sendErr, syscall.EMSGSIZE) || isMsgSizeError(sendErr) {
+				t.Skipf("the platform cannot send a %d-byte %s datagram", tc.size, tc.network)
+			}
+
+			require.NoError(t, sendErr)
+
+			if oversized {
+				require.ErrorIs(t, err, ErrJSONTooLarge)
+				assert.Nil(t, reply)
+
+				_, err = client.Call(ctx, NewRequest(int64(2), "ping"))
+				assert.ErrorIs(t, err, ErrJSONTooLarge)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, NewID(json.Number("1")), reply.ID)
+
+			var got string
+
+			require.NoError(t, reply.Result.Unmarshal(&got))
+			assert.Equal(t, result, got)
+		})
+	}
+}
+
+func datagramTestPair(ctx context.Context, t *testing.T, network string, rawConn bool) (net.PacketConn, *TransportClient) {
+	t.Helper()
+
+	addr := "127.0.0.1:0"
+	if network == "unixgram" {
+		addr = filepath.Join(t.TempDir(), "server")
+	}
+
+	peer, err := net.ListenPacket(network, addr)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = peer.Close() })
+
+	var client *TransportClient
+
+	switch {
+	case network == "unixgram":
+		// A Unix datagram client needs a local address to receive replies.
+		local := &net.UnixAddr{Name: filepath.Join(filepath.Dir(addr), "client"), Net: network}
+		conn, dialErr := net.DialUnix(network, local, &net.UnixAddr{Name: addr, Net: network})
+		require.NoError(t, dialErr)
+
+		client = NewTransportClientIO(conn)
+	case rawConn:
+		conn, dialErr := new(net.Dialer).DialContext(ctx, network, peer.LocalAddr().String())
+		require.NoError(t, dialErr)
+
+		client = NewTransportClientIO(conn)
+	default:
+		client, err = DialTransport(ctx, network+":"+peer.LocalAddr().String())
+		require.NoError(t, err)
+	}
+
+	t.Cleanup(func() { _ = client.Close() })
+
+	return peer, client
+}
 
 // findFreePort asks the kernel for a free open port that is ready to use.
 func findFreePort(t *testing.T) string {

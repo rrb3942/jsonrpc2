@@ -65,6 +65,8 @@ func (h *httpTransport) roundTrip(ctx context.Context, request []byte, notify, b
 	}
 
 	switch {
+	case !success && (!isJSON || len(raw) == 0):
+		return nil, fmt.Errorf("%w (status: %s)", ErrHTTPResponse, resp.Status)
 	case !isJSON:
 		err = ErrHTTPNotJSON
 	case len(raw) == 0:

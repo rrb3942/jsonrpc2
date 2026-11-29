@@ -274,6 +274,28 @@ func TestHTTPHandler_ServeHTTP_MaxBytes(t *testing.T) {
 	assert.Zero(t, calls.Load(), "dispatch count for oversized body with a complete call")
 }
 
+func TestHTTPHandler_ServeHTTP_MaxBytesClosesConnection(t *testing.T) {
+	var calls atomic.Int32
+
+	handler := NewHTTPHandler(countingPingHandler(&calls))
+	handler.MaxBytes = int64(len(reqPingBody))
+
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader(reqPingBody+" "))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := server.Client().Do(req)
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+	assert.True(t, resp.Close, "oversized request must close the connection")
+	assert.Zero(t, calls.Load())
+}
+
 type countingWhitespaceReader struct {
 	bytesRead int64
 }
@@ -864,7 +886,7 @@ func TestHTTPHandler_ServeHTTP_BodyClose(t *testing.T) {
 		{
 			name:       "size error joined with EOF",
 			body:       reqPingBody,
-			eofErr:     errors.Join(ErrJSONTooLarge, io.EOF),
+			eofErr:     errors.Join(&http.MaxBytesError{Limit: int64(len(reqPingBody))}, io.EOF),
 			wantStatus: http.StatusRequestEntityTooLarge,
 			wantBody:   `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`,
 		},

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +25,87 @@ import (
 type serverTestStream struct {
 	io.Reader
 	io.Writer
+}
+
+type shutdownDeadlineStream struct {
+	serverTestStream
+	interrupted   chan struct{}
+	release       chan struct{}
+	readDeadline  time.Time
+	writeDeadline time.Time
+}
+
+func (s *shutdownDeadlineStream) SetReadDeadline(deadline time.Time) error {
+	if s.interrupted != nil && !deadline.IsZero() {
+		close(s.interrupted)
+		<-s.release
+	}
+
+	s.readDeadline = deadline
+
+	return nil
+}
+
+func (s *shutdownDeadlineStream) SetWriteDeadline(deadline time.Time) error {
+	s.writeDeadline = deadline
+	return nil
+}
+
+func TestRPCServer_RunWaitsForInterrupt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := &shutdownDeadlineStream{
+			serverTestStream: serverTestStream{strings.NewReader(""), io.Discard},
+			interrupted:      make(chan struct{}),
+			release:          make(chan struct{}),
+		}
+		server := NewStreamServer(stream, NewFuncHandler(testHandler))
+		returned := make(chan error, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		go func() { returned <- server.Run(ctx) }()
+
+		synctest.Wait()
+
+		select {
+		case <-stream.interrupted:
+		default:
+			t.Error("Run did not start its cancellation callback")
+		}
+
+		assert.Empty(t, returned, "Run returned while the cancellation callback was blocked")
+		close(stream.release)
+
+		synctest.Wait()
+		require.Len(t, returned, 1)
+		assert.ErrorIs(t, <-returned, context.Canceled)
+		assert.True(t, stream.readDeadline.IsZero(), "read deadline after Run")
+		assert.True(t, stream.writeDeadline.IsZero(), "write deadline after Run")
+	})
+}
+
+func TestRPCServer_RunPreservesCallerDeadlines(t *testing.T) {
+	for _, idleTimeout := range []time.Duration{0, time.Second} {
+		t.Run(idleTimeout.String(), func(t *testing.T) {
+			stream := &shutdownDeadlineStream{serverTestStream: serverTestStream{strings.NewReader(""), io.Discard}}
+			readDeadline := time.Now().Add(time.Minute)
+			writeDeadline := readDeadline.Add(time.Minute)
+			require.NoError(t, stream.SetReadDeadline(readDeadline))
+			require.NoError(t, stream.SetWriteDeadline(writeDeadline))
+
+			server := NewStreamServer(stream, NewFuncHandler(testHandler))
+			server.IdleTimeout = idleTimeout
+			require.ErrorIs(t, server.Run(t.Context()), io.EOF)
+
+			if idleTimeout > 0 {
+				assert.True(t, stream.readDeadline.IsZero(), "Run cleared its read deadline")
+			} else {
+				assert.Equal(t, readDeadline, stream.readDeadline, "Run preserved the caller's read deadline")
+			}
+
+			assert.Equal(t, writeDeadline, stream.writeDeadline, "Run preserved the caller's write deadline")
+		})
+	}
 }
 
 type splitReader struct {

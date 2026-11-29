@@ -95,10 +95,15 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 
 	defer func() { _ = req.Body.Close() }()
 
-	raw, err := readBody(req.Body, req.ContentLength, h.MaxBytes)
+	body := req.Body
+	if h.MaxBytes > 0 {
+		body = http.MaxBytesReader(resp, body, h.MaxBytes)
+	}
+
+	raw, err := readBody(body, req.ContentLength, h.MaxBytes)
 	if err != nil {
 		switch {
-		case isMaxBytesError(err), errors.Is(err, ErrJSONTooLarge):
+		case isMaxBytesError(err):
 			writeHTTPRPCError(resp, http.StatusRequestEntityTooLarge, ErrMessageTooLarge)
 		case errors.Is(err, io.ErrUnexpectedEOF):
 			writeHTTPRPCError(resp, http.StatusOK, ErrParseError)

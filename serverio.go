@@ -45,6 +45,8 @@ func (rp *RPCServer) streamNext(ctx context.Context) func() (message, error) {
 					return 0, err
 				}
 
+				rp.readDeadlineSet = true
+
 				if err := ctx.Err(); err != nil {
 					return 0, err
 				}
@@ -79,8 +81,32 @@ func (rp *RPCServer) streamNext(ctx context.Context) func() (message, error) {
 // Reads and writes check the transport context after setting an idle deadline.
 // If an idle deadline overwrites the immediate deadline set here, that check
 // sees the cancellation and skips the I/O.
-func (rp *RPCServer) interrupt() {
-	setTransportDeadline(rp.transport(), time.Now(), rp.closeStream)
+func (rp *RPCServer) interrupt(ctx context.Context) (readSet, writeSet bool) {
+	if rp.stream != nil && rp.closeStream == nil && ctx.Err() == nil {
+		// Run has finished reading. Only a write already in progress needs an interrupt.
+		if rp.writeMu.TryLock() {
+			rp.writeMu.Unlock()
+			return false, false
+		}
+
+		writer, ok := rp.stream.(interface{ SetWriteDeadline(time.Time) error })
+
+		return false, ok && writer.SetWriteDeadline(time.Now()) == nil
+	}
+
+	return setTransportDeadline(rp.transport(), time.Now(), rp.closeStream)
+}
+
+func (rp *RPCServer) clearStreamDeadlines(interruptedRead, interruptedWrite bool) {
+	if reader, ok := rp.stream.(interface{ SetReadDeadline(time.Time) error }); ok && (rp.readDeadlineSet || interruptedRead) {
+		_ = reader.SetReadDeadline(time.Time{})
+	}
+
+	if writer, ok := rp.stream.(interface{ SetWriteDeadline(time.Time) error }); ok && (rp.writeDeadlineSet || interruptedWrite) {
+		_ = writer.SetWriteDeadline(time.Time{})
+	}
+
+	rp.readDeadlineSet, rp.writeDeadlineSet = false, false
 }
 
 // transport is nil for the one-shot server behind an HTTPHandler.
@@ -92,23 +118,25 @@ func (rp *RPCServer) transport() any {
 	return rp.stream
 }
 
-func setTransportDeadline(conn any, deadline time.Time, fallback func() error) {
+func setTransportDeadline(conn any, deadline time.Time, fallback func() error) (readSet, writeSet bool) {
 	read, readDeadline := conn.(interface{ SetReadDeadline(time.Time) error })
 	write, writeDeadline := conn.(interface{ SetWriteDeadline(time.Time) error })
 
 	if (!readDeadline || !writeDeadline) && fallback != nil {
 		_ = fallback()
 
-		return
+		return false, false
 	}
 
 	if readDeadline {
-		_ = read.SetReadDeadline(deadline)
+		readSet = read.SetReadDeadline(deadline) == nil
 	}
 
 	if writeDeadline {
-		_ = write.SetWriteDeadline(deadline)
+		writeSet = write.SetWriteDeadline(deadline) == nil
 	}
+
+	return readSet, writeSet
 }
 
 func (rp *RPCServer) readPacket(ctx context.Context, buffer []byte) (message, error) {
@@ -138,6 +166,13 @@ func (rp *RPCServer) writeResponse(ctx context.Context, value any, from net.Addr
 	rp.writeMu.Lock()
 	defer rp.writeMu.Unlock()
 
+	if rp.stream != nil && rp.closeStream == nil && !rp.WaitOnClose && ctx.Err() != nil {
+		// Shutdown interrupts writes already holding writeMu. New writes must stop here.
+		if _, ok := rp.stream.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			return ctx.Err()
+		}
+	}
+
 	raw, err := appendResponse(rp.responseBuf[:0], value)
 	if err != nil {
 		return err
@@ -162,6 +197,8 @@ func (rp *RPCServer) writeResponse(ctx context.Context, value any, from net.Addr
 			if deadlineErr := conn.SetWriteDeadline(time.Now().Add(rp.IdleTimeout)); deadlineErr != nil {
 				return deadlineErr
 			}
+
+			rp.writeDeadlineSet = true
 
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr

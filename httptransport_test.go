@@ -60,6 +60,11 @@ func TestHTTPTransportStatus(t *testing.T) {
 			if tt.want != nil {
 				assert.ErrorIs(t, err, tt.want)
 
+				if errors.Is(tt.want, ErrHTTPResponse) {
+					assert.NotErrorIs(t, err, ErrHTTPNotJSON)
+					assert.NotErrorIs(t, err, ErrHTTPEmptyResponse)
+				}
+
 				if tt.name == "valid batch 2xx on a single call" || tt.name == "valid batch non-2xx on a single call" {
 					assert.ErrorIs(t, err, ErrDecoding)
 				}

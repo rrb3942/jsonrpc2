@@ -6,6 +6,8 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,13 +27,53 @@ type TransportClient struct {
 }
 
 // NewTransportClientIO creates a JSON-RPC client over an established stream.
-func NewTransportClientIO(rw io.ReadWriter) *TransportClient {
-	client := &TransportClient{stream: rw, decoder: jsontext.NewDecoder(rw, wireJSONOptions)}
-	if closer, ok := rw.(io.Closer); ok {
+// Datagram connections accept replies up to [DefaultPacketBufferSize] bytes.
+// An oversized reply returns [ErrJSONTooLarge] on this and later calls. Datagram
+// replies arrive without matching IDs to requests, so a duplicate or stray
+// datagram can be returned by a later call, as in v0.1.x.
+func NewTransportClientIO(stream io.ReadWriter) *TransportClient {
+	if conn, ok := stream.(net.Conn); ok {
+		if addr := conn.LocalAddr(); addr != nil {
+			network := addr.Network()
+			if strings.HasPrefix(network, "udp") || network == "unixgram" || network == "unixpacket" {
+				stream = &datagramStream{Conn: conn}
+			}
+		}
+	}
+
+	client := &TransportClient{stream: stream, decoder: jsontext.NewDecoder(stream, wireJSONOptions)}
+	if closer, ok := stream.(io.Closer); ok {
 		client.closeStream = sync.OnceValue(closer.Close)
 	}
 
 	return client
+}
+
+// datagramStream receives a whole datagram before serving the decoder's smaller reads.
+type datagramStream struct {
+	net.Conn
+	pending []byte
+	buffer  [DefaultPacketBufferSize + 1]byte
+}
+
+func (s *datagramStream) Read(dst []byte) (int, error) {
+	if len(s.pending) == 0 {
+		n, err := s.Conn.Read(s.buffer[:])
+		if n == len(s.buffer) || isMsgSizeError(err) {
+			return 0, ErrJSONTooLarge
+		}
+
+		if err != nil {
+			return 0, err
+		}
+
+		s.pending = s.buffer[:n]
+	}
+
+	n := copy(dst, s.pending)
+	s.pending = s.pending[n:]
+
+	return n, nil
 }
 
 // Close releases the underlying connection or idle HTTP connections.

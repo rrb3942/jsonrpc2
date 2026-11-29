@@ -75,6 +75,8 @@ type RPCServer struct {
 	// allocated for packet transports.
 	MaxMessageSize      int64
 	writeMu             sync.Mutex
+	readDeadlineSet     bool
+	writeDeadlineSet    bool
 	SerialBatch         bool
 	NoRoutines          bool
 	WaitOnClose         bool
@@ -136,7 +138,7 @@ func (rp *RPCServer) dispatch(ctx context.Context, req *Request) (res any) {
 }
 
 func (rp *RPCServer) sendResponse(ctx, transportCtx context.Context, resp any, from net.Addr) {
-	if resp != nil {
+	if resp != nil && (rp.packet == nil || from != nil) {
 		if err := rp.writeResponse(transportCtx, resp, from); err != nil {
 			rp.Callbacks.runOnEncodingError(ctx, resp, err)
 		}
@@ -265,11 +267,19 @@ func (rp *RPCServer) Run(ctx context.Context) error {
 }
 
 func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) {
-	var wg sync.WaitGroup
+	var (
+		wg                                sync.WaitGroup
+		interruptedRead, interruptedWrite bool
+	)
 
 	transportCtx, stopTransport := context.WithCancel(ctx)
 	sctx, stopHandlers := context.WithCancel(context.WithValue(transportCtx, CtxRPCServer, rp))
-	stopInterrupt := context.AfterFunc(transportCtx, rp.interrupt)
+	interrupted := make(chan struct{})
+	stopInterrupt := context.AfterFunc(transportCtx, func() {
+		interruptedRead, interruptedWrite = rp.interrupt(ctx)
+
+		close(interrupted)
+	})
 
 	defer func() {
 		if !rp.WaitOnClose {
@@ -277,7 +287,15 @@ func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) 
 		}
 
 		wg.Wait()
-		stopInterrupt()
+
+		if !stopInterrupt() {
+			<-interrupted
+		}
+
+		if rp.stream != nil && rp.closeStream == nil {
+			rp.clearStreamDeadlines(interruptedRead, interruptedWrite)
+		}
+
 		stopHandlers()
 		stopTransport()
 
@@ -344,9 +362,7 @@ func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) 
 func (rp *RPCServer) handleReadError(ctx, transportCtx context.Context, msg message, err error, waitBeforeParseError func()) bool {
 	switch {
 	case errors.Is(err, ErrJSONTooLarge):
-		if rp.packet == nil || msg.from != nil {
-			rp.sendResponse(ctx, transportCtx, NewResponseError(ErrMessageTooLarge), msg.from)
-		}
+		rp.sendResponse(ctx, transportCtx, NewResponseError(ErrMessageTooLarge), msg.from)
 	case rp.packet == nil && errors.Is(err, io.ErrUnexpectedEOF):
 		return false
 	default:

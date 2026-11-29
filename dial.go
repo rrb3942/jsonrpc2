@@ -36,6 +36,10 @@ import (
 // DialTransport creates a client for the destination URI. Network transports dial
 // immediately; HTTP connects on the first request. HTTP response bodies are read without a size limit, as with the net/http client.
 //
+// Datagram replies can be up to [DefaultPacketBufferSize] bytes. An oversized reply
+// returns [ErrJSONTooLarge] on this and later calls. Replies arrive without matching IDs
+// to requests, so a duplicate or stray datagram can be returned by a later call, as in v0.1.x.
+//
 // Schemes are matched by prefix (`tcp`, `udp`, `tls`, `unix`, `http`), so `httpx:`
 // returns a client that fails on use. [ErrUnknownScheme] is returned only when
 // no prefix matches.
@@ -69,7 +73,6 @@ func dial(ctx context.Context, network, addr string) (*TransportClient, error) {
 		return nil, err
 	}
 
-	// Use the owned stream transport on the connection.
 	return NewTransportClientIO(conn), nil
 }
 
