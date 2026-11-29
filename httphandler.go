@@ -3,28 +3,29 @@ package jsonrpc2
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"strings"
 )
 
 // HTTPHandler adapts a jsonrpc2 [Handler] to the standard [net/http.Handler] interface.
 // It allows serving JSON-RPC 2.0 requests over HTTP.
 //
-// Create instances using [NewHTTPHandler]. After creation, you can optionally configure:
-//   - Binder: A [Binder] implementation to manage server lifecycle or context.
-//   - NewEncoder/NewDecoder: Custom functions for creating JSON encoders/decoders.
-//     Defaults to the package-level [NewEncoder] and [NewDecoder].
-//   - MaxBytes: A limit on the request body size (in bytes). Defaults to 0 (no limit).
-//
-// During request processing, HTTPHandler automatically:
-//   - Rejects any method other than POST with 405 Method Not Allowed and an "Allow: POST" header.
-//   - Validates the "Content-Type" header is "application/json".
-//   - Sets the "Content-Type" header of the response to "application/json".
-//   - Injects the [*http.Request] into the request context using the [CtxHTTPRequest] key.
-//   - Handles request size limits if MaxBytes is set.
-//   - Manages an internal [RPCServer] configured for synchronous, serial processing suitable for HTTP.
-//   - Translates specific errors (like size limits) into appropriate HTTP status codes.
+// Create instances using [NewHTTPHandler]. The handler:
+//   - Accepts POST with an application/json media type and an optional UTF-8 charset.
+//     Other media type parameters are ignored.
+//   - Reads through EOF to verify a single JSON value before dispatch.
+//     MaxBytes and any configured decoder read limit bound the read. With neither
+//     limit in place, the read is unbounded. Set MaxBytes for untrusted clients.
+//     Read time can be bounded by [http.Server.ReadTimeout],
+//     [http.ResponseController.SetReadDeadline], or a configured decoder idle timeout.
+//   - Uses a per-request [RPCServer] configured for synchronous, serial processing,
+//     with the configured NewDecoder, NewEncoder, MaxBatch, and RejectNotifications.
+//   - Makes the [*http.Request] available through [CtxHTTPRequest] and lets the Binder
+//     override server settings before processing.
 type HTTPHandler struct {
 	handler Handler // The core JSON-RPC request handler.
 
@@ -46,6 +47,12 @@ type HTTPHandler struct {
 	// If 0 or less, no limit is enforced by this handler (http.MaxBytesReader is not used).
 	// Can be set after creating the handler with NewHTTPHandler.
 	MaxBytes int64
+
+	// MaxBatch is copied to [RPCServer.MaxBatch] before binding.
+	MaxBatch int
+
+	// RejectNotifications is copied to [RPCServer.RejectNotifications] before binding.
+	RejectNotifications bool
 }
 
 // NewHTTPHandler creates a new [*HTTPHandler] that wraps the provided jsonrpc2 [Handler].
@@ -69,23 +76,22 @@ func NewHTTPHandler(handler Handler) *HTTPHandler {
 //
 // The method performs the following steps:
 //  1. Rejects any method other than POST with 405 Method Not Allowed and an "Allow: POST" header.
-//  2. Checks if the request "Content-Type" is "application/json". Responds with 415 Unsupported Media Type if not.
-//  3. Sets the response "Content-Type" to "application/json".
-//  4. If MaxBytes > 0, wraps the request body with http.MaxBytesReader.
-//  5. Creates an internal, short-lived [RPCServer] configured with the handler's NewDecoder, NewEncoder, and Handler.
-//     This server runs synchronously (NoRoutines=true, SerialBatch=true) suitable for a single HTTP request/response cycle.
-//  6. Creates a new context derived from the request context, adding the *http.Request using the CtxHTTPRequest key.
-//  7. If a Binder is configured, calls its Bind method.
-//  8. Runs the internal RPCServer to process the request body.
-//  9. Handles potential errors:
-//     - EOF is ignored (normal end of request).
-//     - UnexpectedEOF (often malformed JSON) results in a JSON-RPC Parse Error response.
-//     - ErrJSONTooLarge or MaxBytesError results in a 413 response with a JSON-RPC error.
-//     - Other errors result in a 500 Internal Server Error response.
-//  10. Writes the JSON-RPC response (if any) from the internal buffer to the http.ResponseWriter.
-//  11. If no response was generated (e.g., for Notifications), responds with 204 No Content.
+//  2. Requires an application/json Content-Type. If charset is present, it must be UTF-8
+//     (case-insensitive). Other parameters are ignored. An invalid or missing type yields 415.
+//  3. Sets the response Content-Type to application/json.
+//  4. Adds the HTTP request to the context using [CtxHTTPRequest] and decodes the body using
+//     NewDecoder, applying MaxBytes if positive. Exceeding either read limit yields 413
+//     with a JSON-RPC Message too large error. Other body read failures yield 400 with no body.
+//  5. Requires a single JSON value followed by EOF. An empty, malformed, or multi-value body
+//     yields 200 with a JSON-RPC Parse error, without dispatching any calls.
+//  6. Creates an [RPCServer] over the validated value and the configured encoder. The server runs
+//     synchronously with serial batches and waits for processing to finish on close.
+//  7. Copies MaxBatch and RejectNotifications onto the server, then calls the Binder if set.
+//     If the Binder's context is canceled when Bind returns, responds with 500 and no body.
+//  8. Runs the RPCServer. EOF is ignored. [ErrJSONTooLarge] yields 413 with a JSON-RPC
+//     Message too large error. Other errors yield 500.
+//  9. Writes the buffered JSON-RPC response, or returns 204 if no response was generated.
 func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
-	// 1. Check request method
 	if req.Method != http.MethodPost {
 		resp.Header().Set("Allow", http.MethodPost)
 		resp.WriteHeader(http.StatusMethodNotAllowed)
@@ -93,81 +99,140 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// 2. Check Content-Type
-	if req.Header.Get("Content-Type") != "application/json" {
+	if !isJSONMediaType(req.Header.Get("Content-Type")) {
 		resp.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
 
-	// 3. Set Response Content-Type
 	resp.Header().Set("Content-Type", "application/json")
 
 	body := req.Body
-	// 4. Apply MaxBytes limit
 	if h.MaxBytes > 0 {
 		body = http.MaxBytesReader(resp, body, h.MaxBytes)
 	}
 
-	// Use an intermediate buffer for the response. Writing directly to resp
-	// while potentially still reading req.Body can cause issues.
-	var buffer bytes.Buffer
-
-	// 5. Create internal RPCServer
-	// Configure for synchronous execution suitable for HTTP request handling.
-	rpcServer := NewStreamServer(h.NewDecoder(body), h.NewEncoder(&buffer), h.handler)
-	rpcServer.NoRoutines = true  // Handle requests sequentially in the current goroutine.
-	rpcServer.SerialBatch = true // Process batch requests serially.
-	rpcServer.WaitOnClose = true // Ensure Run waits for processing to complete.
-
-	// 6. Create context with HTTP request
 	sctx, stop := context.WithCancelCause(context.WithValue(req.Context(), CtxHTTPRequest, req))
-	defer stop(nil) // Ensure context cancellation is signaled on exit.
+	defer stop(nil)
 
-	// 7. Call Binder if configured
-	if h.Binder != nil {
-		// The binder might further configure the server or manage its lifecycle
-		// within the scope of this request.
-		h.Binder.Bind(sctx, rpcServer, stop)
+	dec := &oneShotDecoder{Decoder: h.NewDecoder(body)}
+
+	var extra json.RawMessage
+
+	// Require EOF before the RPCServer can dispatch the leading value.
+	if !checkHTTPDecode(resp, dec.Decoder.Decode(sctx, &dec.raw), false) ||
+		!checkHTTPDecode(resp, dec.Decoder.Decode(sctx, &extra), true) {
+		_ = dec.Close()
+
+		return
 	}
 
-	// 8. Run the RPC server to process the request body
-	err := rpcServer.Run(sctx)
+	var buffer bytes.Buffer
 
-	// 9. Handle errors
-	// Ignore io.EOF which signifies a clean end of the request stream.
-	if err != nil && !errors.Is(err, io.EOF) {
-		switch {
-		case errors.Is(err, ErrJSONTooLarge) || isMaxBytesError(err):
-			buffer.Reset()
+	rpcServer := NewStreamServer(dec, h.NewEncoder(&buffer), h.handler)
+	rpcServer.NoRoutines = true
+	rpcServer.SerialBatch = true
+	rpcServer.WaitOnClose = true
+	rpcServer.MaxBatch = h.MaxBatch
+	rpcServer.RejectNotifications = h.RejectNotifications
 
-			if buf, merr := Marshal(NewResponseError(ErrMessageTooLarge)); merr == nil {
-				_, _ = buffer.Write(buf)
-			}
+	if h.Binder != nil {
+		h.Binder.Bind(sctx, rpcServer, stop)
 
-			resp.WriteHeader(http.StatusRequestEntityTooLarge)
-		case errors.Is(err, io.ErrUnexpectedEOF):
-			// We may have some writes to buffer here, but those writes are for fully parsed objects.
-			// It is unclear if we should drop those responses or respond with what we have plus an
-			// additional error. For now, respond with what we have and an additional error.
-			// Marshal and write the standard Parse Error response. Ignore marshalling errors here.
-			if buf, merr := Marshal(NewResponseError(ErrParseError)); merr == nil {
-				_, _ = buffer.Write(buf) // Write error response to the buffer
-			}
-			// Proceed to write the buffer content (the error response) below.
-		default:
-			// For other unexpected errors during RPC processing.
+		if sctx.Err() != nil {
+			_ = rpcServer.Close()
+
 			resp.WriteHeader(http.StatusInternalServerError)
-			return // Stop processing, header already sent.
+
+			return
 		}
 	}
 
-	// 10. Write response from buffer
+	if err := rpcServer.Run(sctx); err != nil && !errors.Is(err, io.EOF) {
+		if errors.Is(err, ErrJSONTooLarge) {
+			writeHTTPRPCError(resp, http.StatusRequestEntityTooLarge, ErrMessageTooLarge)
+		} else {
+			resp.WriteHeader(http.StatusInternalServerError)
+		}
+
+		return
+	}
+
 	if buffer.Len() > 0 {
-		// Flush the buffered response (either successful result or Parse Error) to the client.
 		_, _ = buffer.WriteTo(resp)
 	} else {
-		// 11. Handle No Content (e.g., for notifications or successful batches with no responses)
 		resp.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// checkHTTPDecode writes a rejection when the decoder does not return the
+// expected value or EOF. Size errors take precedence over joined EOF errors.
+func checkHTTPDecode(resp http.ResponseWriter, err error, wantEOF bool) bool {
+	if errors.Is(err, ErrJSONTooLarge) || isMaxBytesError(err) {
+		writeHTTPRPCError(resp, http.StatusRequestEntityTooLarge, ErrMessageTooLarge)
+		return false
+	}
+
+	if (wantEOF && errors.Is(err, io.EOF)) || (!wantEOF && err == nil) {
+		return true
+	}
+
+	_, syntaxError := errors.AsType[*json.SyntaxError](err)
+	if err == nil || syntaxError || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		writeHTTPRPCError(resp, http.StatusOK, ErrParseError)
+	} else {
+		resp.WriteHeader(http.StatusBadRequest)
+	}
+
+	return false
+}
+
+// oneShotDecoder feeds the validated value to RPCServer and retains the
+// configured decoder's Unmarshal behavior for individual requests.
+type oneShotDecoder struct {
+	Decoder
+	raw json.RawMessage
+}
+
+func (d *oneShotDecoder) Decode(_ context.Context, v any) error {
+	if d.raw == nil {
+		return io.EOF
+	}
+
+	raw := d.raw
+	d.raw = nil
+
+	if target, ok := v.(*json.RawMessage); ok {
+		*target = raw
+		return nil
+	}
+
+	return d.Unmarshal(raw, v)
+}
+
+func (d *oneShotDecoder) Close() error {
+	if closer, ok := d.Decoder.(io.Closer); ok {
+		return closer.Close()
+	}
+
+	return nil
+}
+
+func isJSONMediaType(value string) bool {
+	mediaType, params, err := mime.ParseMediaType(value)
+	if err != nil || mediaType != "application/json" {
+		return false
+	}
+
+	charset, present := params["charset"]
+
+	return !present || strings.EqualFold(charset, "utf-8")
+}
+
+func writeHTTPRPCError(resp http.ResponseWriter, status int, rpcErr error) {
+	resp.WriteHeader(status)
+
+	if buf, err := Marshal(NewResponseError(rpcErr)); err == nil {
+		_, _ = resp.Write(buf)
 	}
 }
 

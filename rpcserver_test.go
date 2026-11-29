@@ -11,6 +11,7 @@ import (
 	"net"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -885,4 +886,60 @@ func TestRPCServer_ContextValues(t *testing.T) {
 	assert.Same(t, rpStream, seenServer, "CtxRPCServer mismatch for stream server")
 	assert.Nil(t, seenAddr, "CtxFromAddr should be nil for stream server")
 	mu.Unlock()
+}
+
+func TestRPCServer_Run_MaxBatch_Stream(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		wantBody  string
+		maxBatch  int
+		wantCalls int32
+	}{
+		{name: "above limit", maxBatch: 1, wantBody: batchLimitReply},
+		{name: "at limit", maxBatch: 2, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
+		{name: "negative limit", maxBatch: -1, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+
+			var output bytes.Buffer
+
+			rp := NewStreamServer(NewDecoder(strings.NewReader(twoPingRequests)), NewEncoder(&output), countingPingHandler(&calls))
+			rp.MaxBatch = tc.maxBatch
+			rp.SerialBatch = true
+
+			assert.ErrorIs(t, rp.Run(t.Context()), io.EOF)
+			assert.JSONEq(t, tc.wantBody, output.String())
+			assert.Equal(t, tc.wantCalls, calls.Load())
+		})
+	}
+}
+
+func TestRPCServer_Run_RejectNotifications_Stream(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantBody string
+	}{
+		{name: "valid notification", body: pingNotification, wantBody: notificationRejectedReply},
+		{
+			name: "malformed envelope",
+			body: `{"jsonrpc":"2.0","Method":"ping"}`,
+			wantBody: `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request",` +
+				`"data":"jsonrpc2: decoding error: incorrect case for request member name"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+
+			var output bytes.Buffer
+
+			rp := NewStreamServer(NewDecoder(strings.NewReader(tc.body)), NewEncoder(&output), countingPingHandler(&calls))
+			rp.RejectNotifications = true
+
+			assert.ErrorIs(t, rp.Run(t.Context()), io.EOF)
+			assert.JSONEq(t, tc.wantBody, output.String())
+			assert.Zero(t, calls.Load())
+		})
+	}
 }

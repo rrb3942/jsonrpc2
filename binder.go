@@ -13,9 +13,10 @@ import (
 // connection accepted by the server. The provided context typically contains the
 // [net.Conn] via [CtxNetConn].
 //
-// When used with an [HTTPHandler], the Bind method is called once per incoming
-// HTTP request. The provided context typically contains the [*http.Request] via
-// [CtxHTTPRequest].
+// When used with an [HTTPHandler], the Bind method is called after the request body
+// passes HTTP validation. The provided context contains the [*http.Request] via
+// [CtxHTTPRequest]. If the context is canceled when Bind returns, HTTPHandler
+// responds with 500 and skips RPC processing.
 //
 // The `stop` function (a [context.CancelCauseFunc]) can be called within Bind
 // to prematurely terminate the [RPCServer] instance before it starts processing,
