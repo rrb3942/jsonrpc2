@@ -428,6 +428,8 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 		rp.Callbacks.runOnExit(ctx, err) // Pass original context.
 	}()
 
+	_, stream := rp.decoder.(*decoderShim)
+
 	// Main loop: Read and process messages.
 	for {
 		var from net.Addr
@@ -452,7 +454,7 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 				rp.Callbacks.runOnDecodingError(sctx, buf, err)
 
 				// For stream decoders, a syntax error corrupts the stream, so we must exit.
-				if _, ok := rp.decoder.(*decoderShim); ok {
+				if stream {
 					return // Return the syntax error.
 				}
 				// For packet decoders, we can potentially recover and process the next packet.
@@ -480,7 +482,7 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 		// An empty stream decode may leave the input unchanged. Packet decoders
 		// can continue because each read consumes a packet.
 		if len(buf) == 0 {
-			if _, ok := rp.decoder.(*decoderShim); ok {
+			if stream {
 				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrParseError), from)
 				rp.Callbacks.runOnDecodingError(sctx, buf, ErrParseError)
 				err = ErrParseError

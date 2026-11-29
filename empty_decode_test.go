@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,6 @@ import (
 
 const (
 	emptyDecodeTimeout = 2 * time.Second
-	parseErrorReply    = `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}`
 	jsonWhitespace     = " \t\r\n"
 )
 
@@ -168,4 +168,42 @@ func TestRPCServer_Run_EmptyStreamDecode(t *testing.T) {
 			}
 		})
 	}
+}
+
+type emptyThenPingPacketDecoder struct {
+	calls int
+}
+
+func (d *emptyThenPingPacketDecoder) DecodeFrom(_ context.Context, v any) (net.Addr, error) {
+	d.calls++
+
+	switch d.calls {
+	case 1:
+		return new(net.UDPAddr), nil
+	case 2:
+		return new(net.UDPAddr), d.Unmarshal([]byte(reqPingBody), v)
+	default:
+		return nil, io.EOF
+	}
+}
+
+func (d *emptyThenPingPacketDecoder) Unmarshal(data []byte, v any) error {
+	return json.Unmarshal(data, v)
+}
+
+type recordingPacketEncoder struct {
+	output bytes.Buffer
+}
+
+func (e *recordingPacketEncoder) EncodeTo(_ context.Context, v any, _ net.Addr) error {
+	return json.NewEncoder(&e.output).Encode(v)
+}
+
+func TestRPCServer_Run_EmptyPacketDecode(t *testing.T) {
+	encoder := new(recordingPacketEncoder)
+	server := NewPacketServer(new(emptyThenPingPacketDecoder), encoder, NewFuncHandler(testHandler))
+	server.NoRoutines = true
+
+	assert.ErrorIs(t, server.Run(t.Context()), io.EOF, "Run after empty packet and ping")
+	assert.JSONEq(t, pingReply, encoder.output.String(), "response to ping after empty packet")
 }
