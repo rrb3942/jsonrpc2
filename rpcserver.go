@@ -388,9 +388,13 @@ func (rp *RPCServer) Close() error {
 //   - JSON syntax errors ([json.SyntaxError]): A JSON-RPC Parse Error response is sent.
 //     For stream-based decoders, Run returns immediately as the stream state is uncertain.
 //     For packet-based decoders, Run continues processing subsequent packets.
+//   - If a stream decoder returns an empty value without an error, Run sends a
+//     JSON-RPC Parse Error response and returns [ErrParseError].
 //   - JSON type errors ([json.UnmarshalTypeError]): A JSON-RPC Invalid Request error
 //     response is sent. Run continues processing as the stream/packet state is likely recoverable.
 //   - [ErrJSONTooLarge]: A Message too large response is sent best-effort and Run returns.
+//   - For the default [PacketConnDecoder], other errors decoding a received datagram
+//     produce a JSON-RPC Parse Error response and Run continues with the next packet.
 //   - Other decoding errors: Run returns the error.
 //
 // Shutdown:
@@ -426,6 +430,8 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 		rp.Callbacks.runOnExit(ctx, err) // Pass original context.
 	}()
 
+	_, stream := rp.decoder.(*decoderShim)
+
 	// Main loop: Read and process messages.
 	for {
 		var from net.Addr
@@ -450,7 +456,7 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 				rp.Callbacks.runOnDecodingError(sctx, buf, err)
 
 				// For stream decoders, a syntax error corrupts the stream, so we must exit.
-				if _, ok := rp.decoder.(*decoderShim); ok {
+				if stream {
 					return // Return the syntax error.
 				}
 				// For packet decoders, we can potentially recover and process the next packet.
@@ -471,12 +477,29 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 				continue
 			}
 
+			if _, ok := errors.AsType[malformedDatagramError](err); ok {
+				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrParseError), from)
+				rp.Callbacks.runOnDecodingError(sctx, buf, err)
+				err = nil
+
+				continue
+			}
+
 			// For other errors (EOF, context cancelled, connection closed, etc.), exit the loop.
 			return // Return the error that caused the exit.
 		}
 
-		// Ignore empty messages (might happen with certain decoders/transports).
+		// An empty stream decode may leave the input unchanged. Packet decoders
+		// can continue because each read consumes a packet.
 		if len(buf) == 0 {
+			if stream {
+				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrParseError), from)
+				rp.Callbacks.runOnDecodingError(sctx, buf, ErrParseError)
+				err = ErrParseError
+
+				return
+			}
+
 			continue
 		}
 
