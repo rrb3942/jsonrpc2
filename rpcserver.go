@@ -9,6 +9,11 @@ import (
 	"sync"
 )
 
+const (
+	batchLimitErrorData           = "batch exceeds the server's batch size limit"
+	notificationRejectedErrorData = "notifications are not accepted"
+)
+
 // RPCServer represents a single JSON-RPC 2.0 server instance that handles requests
 // and notifications over a specific transport (like a single network connection or
 // packet stream). It reads requests using an internal decoder (wrapping [Decoder] or
@@ -35,6 +40,8 @@ import (
 //     cancellation or connection error), it waits for all active request-handling
 //     goroutines to complete before returning. If false (default), it cancels the
 //     internal context immediately and then waits.
+//   - MaxBatch: A positive limit rejects any larger batch in its entirety.
+//   - RejectNotifications: If true, valid notifications receive an Invalid Request error.
 //
 // # Context Values
 //
@@ -51,6 +58,8 @@ type RPCServer struct {
 	// This field is mandatory and must be non-nil.
 	Handler Handler
 	encoder PacketEncoder // Internal encoder (stream or packet).
+	// MaxBatch limits the number of elements in a batch. A nonpositive value allows any size.
+	MaxBatch int
 	// SerialBatch controls whether requests within a JSON-RPC batch array ([])
 	// are processed sequentially (true) or concurrently using goroutines (false).
 	// Default is false (concurrent).
@@ -64,6 +73,8 @@ type RPCServer struct {
 	// If false (default), it signals cancellation to active handlers immediately
 	// via the context passed to Handle, and then waits.
 	WaitOnClose bool
+	// RejectNotifications returns Invalid Request for valid notifications without dispatching them.
+	RejectNotifications bool
 }
 
 // newRPCServer is an internal helper to create RPCServer instances,
@@ -177,7 +188,7 @@ func NewRPCServerFromPacket(rw net.PacketConn, handler Handler) *RPCServer {
 }
 
 // handleRequest processes a single raw JSON-RPC request message.
-// It validates the request before calling the handler and returns nil for valid notifications.
+// It validates the request before calling the handler and returns nil for accepted notifications.
 // It handles panics from the handler and converts errors and results into Response objects.
 func (rp *RPCServer) handleRequest(ctx context.Context, rpc json.RawMessage) (res any) {
 	var req Request
@@ -194,6 +205,10 @@ func (rp *RPCServer) handleRequest(ctx context.Context, rpc json.RawMessage) (re
 		rp.Callbacks.runOnDecodingError(ctx, rpc, err)
 
 		return &Response{ID: NewNullID(), Error: ErrInvalidRequest.WithData(err.Error())}
+	}
+
+	if rp.RejectNotifications && req.IsNotification() {
+		return NewResponseError(ErrInvalidRequest.WithData(notificationRejectedErrorData))
 	}
 
 	// Catch panics from inside the handler
@@ -241,7 +256,7 @@ func (rp *RPCServer) runRequest(ctx context.Context, r json.RawMessage, from net
 }
 
 // runRequests handles a JSON array (batch) of requests.
-// It unmarshals the array, then processes each request either serially or concurrently
+// It rejects empty or oversized batches. Otherwise, it processes requests serially or concurrently
 // based on the SerialBatch and NoRoutines settings. Finally, it sends back any
 // generated responses as a JSON array.
 func (rp *RPCServer) runRequests(ctx context.Context, raw json.RawMessage, from net.Addr) {
@@ -259,9 +274,14 @@ func (rp *RPCServer) runRequests(ctx context.Context, raw json.RawMessage, from 
 		return
 	}
 
-	// Handle empty array case
-	if len(objs) == 0 {
-		resp := &Response{ID: NewNullID(), Error: ErrInvalidRequest}
+	overLimit := rp.MaxBatch > 0 && len(objs) > rp.MaxBatch
+	if len(objs) == 0 || overLimit {
+		rpcErr := ErrInvalidRequest
+		if overLimit {
+			rpcErr = rpcErr.WithData(batchLimitErrorData)
+		}
+
+		resp := NewResponseError(rpcErr)
 		if err := rp.encoder.EncodeTo(ctx, resp, from); err != nil {
 			rp.Callbacks.runOnEncodingError(ctx, resp, err)
 		}
