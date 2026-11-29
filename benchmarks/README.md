@@ -18,7 +18,7 @@ compare the output with `benchstat`.
 
 ## Workloads
 
-- CDR params have 103 keys modeled on `sipengine.cdr.v1`. Text values range
+- CDR params are a 103-key call-detail record. Text values range
   from empty to 39 bytes, timestamps are 24-byte RFC 3339 strings where
   present, and intervals are 8–12-byte strings. The object includes ints,
   decimal numbers, bools, five text arrays, and nested JSON for route trace
