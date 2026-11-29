@@ -16,7 +16,7 @@ import (
 // When used with an [HTTPHandler], the Bind method is called after the request body
 // passes HTTP validation. The provided context contains the [*http.Request] via
 // [CtxHTTPRequest]. If the context is canceled when Bind returns, HTTPHandler
-// responds with 500 and skips RPC processing.
+// responds with 500 and skips RPC processing. It still calls [Callbacks.OnExit] if set.
 //
 // The `stop` function (a [context.CancelCauseFunc]) can be called within Bind
 // to prematurely terminate the [RPCServer] instance before it starts processing,
@@ -31,12 +31,12 @@ import (
 //	    if req, ok := ctx.Value(jsonrpc2.CtxHTTPRequest).(*http.Request); ok {
 //	        if req.Header.Get("X-Debug-Mode") == "true" {
 //	            rpc.Callbacks.OnEncodingError = func(ctx context.Context, value any, err error) {
-//			defer stop("DEBUG STOP")
+//	                defer stop(errors.New("debug stop"))
 //	                log.Printf("DEBUG: Encoding error for value %v: %v", value, err)
 //	            }
 //	        }
 //	    }
-//	    // Optionally, call stop(errors.New("auth failed")) to prevent Run from starting.
+//	    // Optionally, call stop(errors.New("auth failed")) to cancel the server context.
 //	}
 //	server := jsonrpc2.NewServer(myHandler)
 //	server.Binder = jsonrpc2.NewFuncBinder(myBinderFunc)

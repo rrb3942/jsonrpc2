@@ -42,6 +42,7 @@ var DefaultOnHandlerPanic = func(ctx context.Context, req *Request, rec any) {
 //	// Now run the server... server.ListenAndServe(...)
 type Callbacks struct {
 	// OnExit is called when the [RPCServer.Run] method is about to return.
+	// [HTTPHandler] also calls it when a canceled context causes it to skip Run after Bind.
 	// The `err` parameter indicates the reason for exiting.
 	// On graceful shutdown the error will usually include [context.Canceled] and/or [io.EOF],
 	// depending on the underlying stream/connection behaviour.
