@@ -98,10 +98,8 @@ func TestReadClientResponses(t *testing.T) {
 		{"batch", "[" + success + "," + failure + "]", 2, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var dec jsontext.Decoder
-
-			resetJSONDecoder(&dec, strings.NewReader(tt.body))
-			got, err := readResponses(&dec, tt.batch, 2)
+			dec := jsontext.NewDecoder(strings.NewReader(tt.body), wireJSONOptions)
+			got, err := readResponses(dec, tt.batch, 2)
 			require.NoError(t, err)
 			require.Len(t, got, tt.want)
 			assert.True(t, got[0].Jsonrpc.IsValid())
@@ -117,10 +115,8 @@ func TestReadClientResponses(t *testing.T) {
 		})
 	}
 
-	var dec jsontext.Decoder
-
-	resetJSONDecoder(&dec, strings.NewReader(`{"result":{"bad":]}}`))
-	_, err := readResponses(&dec, false, 0)
+	dec := jsontext.NewDecoder(strings.NewReader(`{"result":{"bad":]}}`), wireJSONOptions)
+	_, err := readResponses(dec, false, 0)
 	assert.ErrorAs(t, err, new(*jsontext.SyntacticError))
 }
 
@@ -167,10 +163,8 @@ func TestReadClientResponseCompatibility(t *testing.T) {
 		{"null message", `{"error":{"code":-32603,"message":null}}`, NewError(-32603, ""), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var dec jsontext.Decoder
-
-			resetJSONDecoder(&dec, strings.NewReader(tt.body))
-			replies, err := readResponses(&dec, false, 0)
+			dec := jsontext.NewDecoder(strings.NewReader(tt.body), wireJSONOptions)
+			replies, err := readResponses(dec, false, 0)
 			require.NoError(t, err)
 			require.Len(t, replies, 1)
 			assert.Equal(t, tt.version, replies[0].Jsonrpc.IsValid())

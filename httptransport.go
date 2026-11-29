@@ -61,45 +61,30 @@ func (h *httpTransport) roundTrip(ctx context.Context, request []byte, notify, b
 		return nil, ctxErr
 	}
 
-	var replies Batch[*Response]
-
 	switch {
 	case !isJSON:
 		err = ErrHTTPNotJSON
 	case len(raw) == 0:
 		err = ErrHTTPEmptyResponse
 	default:
-		replies, err = scanHTTPResponses(raw, batch, capacity)
-	}
+		var replies Batch[*Response]
 
-	if err == nil {
-		return replies, nil
+		err = withJSONScanner(raw, func(dec *jsontext.Decoder) (readErr error) {
+			replies, readErr = readResponses(dec, batch, capacity)
+			return readErr
+		})
+		if err == nil {
+			return replies, nil
+		}
+
+		if success {
+			return nil, err
+		}
 	}
 
 	if !success {
 		return nil, fmt.Errorf("%w (status: %s): %w", ErrHTTPResponse, resp.Status, err)
 	}
 
-	if errors.Is(err, ErrHTTPNotJSON) || errors.Is(err, ErrHTTPEmptyResponse) {
-		return nil, fmt.Errorf("%w (status: %s)", err, resp.Status)
-	}
-
-	return nil, err
-}
-
-func scanHTTPResponses(raw []byte, batch bool, capacity int) (Batch[*Response], error) {
-	var replies Batch[*Response]
-
-	err := withJSONScanner(raw, func(dec *jsontext.Decoder) error {
-		var err error
-
-		replies, err = readResponses(dec, batch, capacity)
-
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return replies, nil
+	return nil, fmt.Errorf("%w (status: %s)", err, resp.Status)
 }

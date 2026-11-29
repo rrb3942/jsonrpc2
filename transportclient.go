@@ -26,10 +26,7 @@ type TransportClient struct {
 
 // NewTransportClientIO creates a JSON-RPC client over an established stream.
 func NewTransportClientIO(rw io.ReadWriter) *TransportClient {
-	decoder := new(jsontext.Decoder)
-	resetJSONDecoder(decoder, rw)
-
-	client := &TransportClient{stream: rw, decoder: decoder}
+	client := &TransportClient{stream: rw, decoder: jsontext.NewDecoder(rw, wireJSONOptions)}
 	if closer, ok := rw.(io.Closer); ok {
 		client.closeStream = sync.OnceValue(closer.Close)
 	}

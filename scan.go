@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
-	"io"
 	"net"
 	"sync"
 )
@@ -50,11 +49,7 @@ var jsonScanners = sync.Pool{New: func() any { return new(jsonScanner) }}
 
 func (s *jsonScanner) reset(raw []byte) {
 	s.reader = *bytes.NewBuffer(raw)
-	resetJSONDecoder(&s.decoder, &s.reader)
-}
-
-func resetJSONDecoder(dec *jsontext.Decoder, r io.Reader) {
-	dec.Reset(r, wireJSONOptions)
+	s.decoder.Reset(&s.reader, wireJSONOptions)
 }
 
 func scan(raw []byte, from net.Addr) (message, error) {
