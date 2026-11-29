@@ -393,6 +393,8 @@ func (rp *RPCServer) Close() error {
 //   - JSON type errors ([json.UnmarshalTypeError]): A JSON-RPC Invalid Request error
 //     response is sent. Run continues processing as the stream/packet state is likely recoverable.
 //   - [ErrJSONTooLarge]: A Message too large response is sent best-effort and Run returns.
+//   - For the default [PacketConnDecoder], other errors decoding a received datagram
+//     produce a JSON-RPC Parse Error response and Run continues with the next packet.
 //   - Other decoding errors: Run returns the error.
 //
 // Shutdown:
@@ -471,6 +473,14 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 
 				// Type errors usually don't corrupt the stream/packet flow, so continue.
 				err = nil // Clear error to continue loop.
+
+				continue
+			}
+
+			if _, ok := errors.AsType[malformedDatagramError](err); ok {
+				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrParseError), from)
+				rp.Callbacks.runOnDecodingError(sctx, buf, err)
+				err = nil
 
 				continue
 			}

@@ -502,3 +502,86 @@ func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
 	ok := errors.As(err, &syntaxError)
 	assert.True(t, ok, "Expected a json.SyntaxError due to truncation")
 }
+
+type fakeCodecError struct{}
+
+func (fakeCodecError) Error() string { return "invalid JSON in custom codec" }
+
+type finitePacketConn struct {
+	*mockPacketConn
+	writeAddrs []net.Addr
+}
+
+func (c *finitePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	if len(c.readChan) == 0 {
+		return 0, nil, io.EOF
+	}
+
+	return c.mockPacketConn.ReadFrom(p)
+}
+
+func (c *finitePacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	c.writeAddrs = append(c.writeAddrs, addr)
+	return c.mockPacketConn.WriteTo(p, addr)
+}
+
+func TestRPCServer_Run_MalformedDatagramWithCustomCodec(t *testing.T) {
+	originalUnmarshal := Unmarshal
+
+	t.Cleanup(func() { Unmarshal = originalUnmarshal })
+
+	Unmarshal = func(data []byte, v any) error {
+		if !json.Valid(data) {
+			return fakeCodecError{}
+		}
+
+		return json.Unmarshal(data, v)
+	}
+
+	conn := &finitePacketConn{mockPacketConn: newMockPacketConn()}
+	conn.SendData([]byte("]"))
+	conn.SendData([]byte(reqPingBody))
+
+	server := NewRPCServerFromPacket(conn, NewFuncHandler(testHandler))
+	server.NoRoutines = true
+
+	var callbackErrors []error
+
+	server.Callbacks.OnDecodingError = func(_ context.Context, _ json.RawMessage, err error) {
+		callbackErrors = append(callbackErrors, err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- server.Run(t.Context()) }()
+
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, io.EOF, "Run after malformed datagram and ping")
+	case <-time.After(emptyDecodeTimeout):
+		t.Fatalf("Run did not return within %s", emptyDecodeTimeout)
+	}
+
+	require.Len(t, callbackErrors, 1, "OnDecodingError calls")
+	assert.ErrorAs(t, callbackErrors[0], new(fakeCodecError), "OnDecodingError error")
+	assert.Equal(t, []net.Addr{conn.remoteAddr, conn.remoteAddr}, conn.writeAddrs, "reply destinations")
+
+	require.Len(t, conn.writeChan, 2, "datagram replies")
+	assert.JSONEq(t, parseErrorReply, string(<-conn.writeChan), "reply to malformed datagram")
+	assert.JSONEq(t, pingReply, string(<-conn.writeChan), "reply to subsequent ping")
+}
+
+func TestRPCServer_Run_PacketReadError(t *testing.T) {
+	conn := newMockPacketConn()
+	conn.readErr = net.ErrClosed
+	server := NewRPCServerFromPacket(conn, NewFuncHandler(testHandler))
+
+	callbackCalls := 0
+	server.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) {
+		callbackCalls++
+	}
+
+	assert.ErrorIs(t, server.Run(t.Context()), net.ErrClosed, "Run after ReadFrom failure")
+	assert.Empty(t, conn.writeChan, "datagram replies")
+	assert.Zero(t, callbackCalls, "OnDecodingError calls")
+}

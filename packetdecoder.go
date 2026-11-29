@@ -89,11 +89,18 @@ func (i *PacketConnDecoder) SetIdleTimeout(d time.Duration) {
 	i.t = d
 }
 
+// malformedDatagramError distinguishes a codec failure from a packet read failure.
+type malformedDatagramError struct{ err error }
+
+func (e malformedDatagramError) Error() string { return e.err.Error() }
+func (e malformedDatagramError) Unwrap() error { return e.err }
+
 // DecodeFrom reads a single datagram from the underlying [net.PacketConn],
 // decodes the JSON payload into v, and returns the sender's address.
 // It respects the configured read limit ([PacketConnDecoder.SetLimit]) for buffer sizing
 // and the idle timeout ([PacketConnDecoder.SetIdleTimeout]) using read deadlines.
 // The provided context can also be used for cancellation.
+// Errors from decoding a received datagram wrap the codec's error.
 func (i *PacketConnDecoder) DecodeFrom(ctx context.Context, v any) (net.Addr, error) {
 	var dctx context.Context
 
@@ -142,7 +149,11 @@ func (i *PacketConnDecoder) DecodeFrom(ctx context.Context, v any) (net.Addr, er
 		return addr, err
 	}
 
-	return addr, i.Unmarshal(buf[:read], v)
+	if err := i.Unmarshal(buf[:read], v); err != nil {
+		return addr, malformedDatagramError{err: err}
+	}
+
+	return addr, nil
 }
 
 // Unmarshal decodes a single JSON object from the provided byte slice into v.
