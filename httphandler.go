@@ -160,8 +160,8 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 }
 
 // checkHTTPDecode writes a rejection when the decoder does not return the
-// expected value or EOF. Check size errors first because StreamDecoder maps
-// limit-hit EOFs to ErrJSONTooLarge and can join errors.
+// expected value or EOF. Size errors are checked first so a decoder that
+// joins a size error with EOF still yields 413.
 func checkHTTPDecode(resp http.ResponseWriter, err error, wantEOF bool) bool {
 	if errors.Is(err, ErrJSONTooLarge) || isMaxBytesError(err) {
 		writeHTTPRPCError(resp, http.StatusRequestEntityTooLarge, ErrMessageTooLarge)
