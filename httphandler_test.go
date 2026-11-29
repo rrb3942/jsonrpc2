@@ -811,19 +811,87 @@ func TestHTTPHandler_ServeHTTP_BinderOverridesPolicies(t *testing.T) {
 	assert.EqualValues(t, 2, calls.Load())
 }
 
-func TestHTTPHandler_ServeHTTP_BinderStop(t *testing.T) {
-	var calls atomic.Int32
+func TestHTTPHandler_ServeHTTP_BindOnExit(t *testing.T) {
+	for _, tc := range []struct {
+		wantErr          error
+		name             string
+		wantStatus       int
+		wantCalls        int32
+		cancelBefore     bool
+		cancelDuringBind bool
+		binderStop       bool
+	}{
+		{
+			name:             "parent canceled during Bind",
+			cancelDuringBind: true,
+			wantStatus:       http.StatusInternalServerError,
+			wantErr:          context.Canceled,
+		},
+		{
+			name:       "Binder calls stop",
+			binderStop: true,
+			wantStatus: http.StatusInternalServerError,
+			wantErr:    context.Canceled,
+		},
+		{
+			// The in-memory body still decodes and reaches Bind with a canceled context.
+			name:         "context canceled before ServeHTTP",
+			cancelBefore: true,
+			wantStatus:   http.StatusInternalServerError,
+			wantErr:      context.Canceled,
+		},
+		{name: "normal path", wantStatus: http.StatusOK, wantCalls: 1, wantErr: io.EOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
 
-	handler := NewHTTPHandler(countingPingHandler(&calls))
-	handler.Binder = NewFuncBinder(func(_ context.Context, _ *RPCServer, stop context.CancelCauseFunc) {
-		stop(errors.New("auth failed"))
-	})
+			var binds, exits int
 
-	rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(reqPingBody))
+			var exitErr error
 
-	assert.Equal(t, http.StatusInternalServerError, rr.Code)
-	assert.Empty(t, rr.Body.String())
-	assert.Zero(t, calls.Load())
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			handler := NewHTTPHandler(countingPingHandler(&calls))
+			handler.Binder = NewFuncBinder(func(_ context.Context, rpc *RPCServer, stop context.CancelCauseFunc) {
+				binds++
+				rpc.Callbacks.OnExit = func(_ context.Context, err error) {
+					exits++
+					exitErr = err
+				}
+
+				if tc.cancelDuringBind {
+					cancel()
+				}
+
+				if tc.binderStop {
+					stop(errors.New("auth failed"))
+				}
+			})
+
+			req := httptest.NewRequestWithContext(parent, http.MethodPost, "/", strings.NewReader(reqPingBody))
+			req.Header.Set("Content-Type", "application/json")
+
+			if tc.cancelBefore {
+				cancel()
+			}
+
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			assert.Equal(t, 1, binds, "ServeHTTP Bind calls")
+			assert.Equal(t, 1, exits, "ServeHTTP OnExit calls")
+			assert.EqualError(t, exitErr, tc.wantErr.Error(), "ServeHTTP OnExit error")
+			assert.Equal(t, tc.wantStatus, rr.Code, "ServeHTTP status")
+			assert.Equal(t, tc.wantCalls, calls.Load(), "ServeHTTP handler calls")
+
+			if tc.wantStatus == http.StatusOK {
+				assert.JSONEq(t, pingReply, rr.Body.String(), "ServeHTTP response body")
+			} else {
+				assert.Empty(t, rr.Body.String(), "ServeHTTP response body")
+			}
+		})
+	}
 }
 
 type closeCountingDecoder struct {

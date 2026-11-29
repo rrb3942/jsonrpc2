@@ -93,7 +93,8 @@ func NewHTTPHandler(handler Handler) *HTTPHandler {
 //  6. Creates an [RPCServer] over the validated value and the configured encoder. The server runs
 //     synchronously with serial batches and waits for processing to finish on close.
 //  7. Copies MaxBatch and RejectNotifications onto the server, then calls the Binder if set.
-//     If the Binder's context is canceled when Bind returns, responds with 500 and no body.
+//     If the Binder's context is canceled when Bind returns, closes the server, calls
+//     [Callbacks.OnExit] if set, and responds with 500 and no body.
 //  8. Runs the RPCServer and writes the buffered JSON-RPC response, or returns 204
 //     if no response was generated.
 func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
@@ -150,7 +151,7 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		h.Binder.Bind(sctx, rpcServer, stop)
 
 		if sctx.Err() != nil {
-			_ = rpcServer.Close()
+			_ = rpcServer.exit(sctx, nil)
 
 			resp.WriteHeader(http.StatusInternalServerError)
 

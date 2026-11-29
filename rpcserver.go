@@ -375,6 +375,15 @@ func (rp *RPCServer) Close() error {
 	return err
 }
 
+// exit closes the server and reports the result to OnExit, even if Run was skipped.
+func (rp *RPCServer) exit(ctx context.Context, err error) error {
+	// Join the initial error, the caller's context error (nil while active), and the close error.
+	err = errors.Join(err, ctx.Err(), rp.Close())
+	rp.Callbacks.runOnExit(ctx, err)
+
+	return err
+}
+
 // Run starts the main loop of the RPC server. It continuously reads messages
 // from the decoder, processes them, and sends responses via the encoder.
 //
@@ -422,12 +431,7 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 			wg.Wait() // Then wait for handlers.
 		}
 
-		// Join potential errors: initial error, context error, close error.
-		// Note: ctx.Err() might be nil if Run exited due to non-context error.
-		err = errors.Join(err, ctx.Err(), rp.Close())
-
-		// Call the OnExit callback.
-		rp.Callbacks.runOnExit(ctx, err) // Pass original context.
+		err = rp.exit(ctx, err) // Pass original context.
 	}()
 
 	_, stream := rp.decoder.(*decoderShim)
