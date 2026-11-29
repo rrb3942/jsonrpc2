@@ -79,6 +79,15 @@ type Server struct {
 	// Defaults to [NewPacketDecoder]. Used by ServePacket.
 	NewPacketDecoder NewPacketDecoderFunc
 
+	// OnAcceptError, if non-nil, is called by [Server.Serve] once per temporary
+	// Accept error it retries, with the error and backoff delay, synchronously
+	// before waiting. It corresponds to the [http.Server.ErrorLog] message
+	// "http: Accept error: %v; retrying in %v". Permanent Accept errors are only
+	// returned. The hook must not block for long because it delays the retry,
+	// and it may be called concurrently when Serve runs on multiple listeners.
+	// The default, nil, makes Serve retry silently.
+	OnAcceptError func(err error, delay time.Duration)
+
 	// HTTPReadTimeout sets the ReadHeaderTimeout for the internal http.Server
 	// when using ListenAndServe with an "http" scheme. Defaults to DefaultHTTPReadTimeout seconds.
 	HTTPReadTimeout time.Duration
@@ -280,7 +289,7 @@ const (
 // returns a non-temporary error or the provided context is cancelled.
 // Serve retries an Accept error only when the error itself implements [net.Error]
 // and its Temporary method reports true, as in [http.Server.Serve].
-// Retries back off from 5 ms to 1 second.
+// Retries back off from 5 ms to 1 second. See [Server.OnAcceptError] for retry notifications.
 // Accept timeouts from a listener deadline are also temporary, so Serve keeps
 // retrying after the deadline expires.
 //
@@ -318,6 +327,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 				} else {
 					tempDelay *= 2
 					tempDelay = min(tempDelay, acceptRetryMax)
+				}
+
+				if s.OnAcceptError != nil {
+					s.OnAcceptError(err, tempDelay)
 				}
 
 				select {

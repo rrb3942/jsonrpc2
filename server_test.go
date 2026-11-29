@@ -592,6 +592,57 @@ func TestServer_Serve_CancelAcceptBackoff(t *testing.T) {
 	})
 }
 
+func TestServer_Serve_OnAcceptError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wantDelays := []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond}
+		acceptErrors := []*net.OpError{
+			{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept4", syscall.EMFILE)},
+			{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept4", syscall.EINTR)},
+			{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept4", syscall.ETIMEDOUT)},
+		}
+		permanentErr := errors.New("accept failed")
+
+		var acceptTimes []time.Time
+
+		listener := &acceptFuncListener{
+			mockListener: newMockListener("127.0.0.1:0"),
+			accept: func() (net.Conn, error) {
+				acceptTimes = append(acceptTimes, time.Now())
+				if len(acceptTimes) <= len(acceptErrors) {
+					return nil, acceptErrors[len(acceptTimes)-1]
+				}
+
+				return nil, permanentErr
+			},
+		}
+
+		type hookCall struct {
+			err   error
+			at    time.Time
+			delay time.Duration
+		}
+
+		var calls []hookCall
+
+		server := NewServer(NewFuncHandler(testHandler))
+		server.OnAcceptError = func(err error, delay time.Duration) {
+			calls = append(calls, hookCall{err: err, delay: delay, at: time.Now()})
+		}
+
+		err := server.Serve(t.Context(), listener)
+		assert.ErrorIs(t, err, permanentErr)
+		require.Len(t, calls, len(wantDelays), "OnAcceptError calls")
+		require.Len(t, acceptTimes, len(wantDelays)+1, "Accept calls")
+
+		for i, call := range calls {
+			assert.ErrorIs(t, call.err, acceptErrors[i], "OnAcceptError call %d", i+1)
+			assert.Equal(t, wantDelays[i], call.delay, "OnAcceptError delay for call %d", i+1)
+			assert.Equal(t, acceptTimes[i], call.at, "OnAcceptError time for call %d", i+1)
+			assert.Equal(t, call.delay, acceptTimes[i+1].Sub(call.at), "time from OnAcceptError call %d to the next Accept", i+1)
+		}
+	})
+}
+
 func TestServer_Serve_ReturnsPermanentAcceptError(t *testing.T) {
 	check := func(t *testing.T, listener net.Listener, wantErr error) {
 		t.Helper()
