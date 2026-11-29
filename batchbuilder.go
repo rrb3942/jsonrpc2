@@ -19,7 +19,7 @@ type BatchBuildable interface {
 // BatchBuilder simplifies the creation of JSON-RPC 2.0 batches ([*Request] or [*Notification]).
 // It handles ID generation for requests and parameter preparation.
 //
-// **Important:** Obtain a BatchBuilder only through [Client.NewBatchRequest] or [Client.NewBatchNotify].
+// **Important:** Obtain a BatchBuilder only through [Client.NewRequestBatch] or [Client.NewNotificationBatch].
 // Do not create instances directly.
 //
 // The builder embeds a [Batch] of the specified type ([*Request] or [*Notification]).
@@ -32,7 +32,7 @@ type BatchBuildable interface {
 // Example (Request Batch):
 //
 //	// Assume 'client' is an initialized *jsonrpc2.Client
-//	reqBuilder := client.NewBatchRequest()
+//	reqBuilder := client.NewRequestBatch(2)
 //	err := reqBuilder.Add("add", []int{1, 2}) // Adds a request with auto-generated ID
 //	if err != nil { /* handle error */ }
 //	err = reqBuilder.Add("subtract", map[string]int{"minuend": 10, "subtrahend": 5})
@@ -59,8 +59,8 @@ type BatchBuildable interface {
 //
 // Example (Notification Batch):
 //
-//	notifyBuilder := client.NewBatchNotify()
-//	err = notifyBuilder.Add("log", "System started")
+//	notifyBuilder := client.NewNotificationBatch(2)
+//	err = notifyBuilder.Add("log", []string{"System started"})
 //	if err != nil { /* handle error */ }
 //	err = notifyBuilder.Add("ping", nil)
 //	if err != nil { /* handle error */ }
@@ -79,8 +79,8 @@ type BatchBuilder[B BatchBuildable] struct {
 // Add creates a new JSON-RPC message ([*Request] or [*Notification]) with the given
 // method and parameters, and adds it to the batch.
 //
-// For request batches ([Client.NewBatchRequest]), it automatically assigns a unique ID.
-// For notification batches ([Client.NewBatchNotify]), no ID is assigned.
+// For request batches ([Client.NewRequestBatch]), it automatically assigns a unique ID.
+// For notification batches ([Client.NewNotificationBatch]), no ID is assigned.
 //
 // The `params` argument is automatically prepared for transmission.
 // Returns an error if parameter preparation fails (e.g., due to marshalling issues).
@@ -107,9 +107,9 @@ func (b *BatchBuilder[B]) Add(method string, params any) error {
 // Call sends the batch using the associated [Client].
 //
 // The behavior depends on the type of batch builder:
-//   - Request Batch ([Client.NewBatchRequest]): Sends the requests and attempts to receive
+//   - Request Batch ([Client.NewRequestBatch]): Sends the requests and attempts to receive
 //     corresponding responses. Returns the [Batch[*Response]] and any transport/processing error.
-//   - Notification Batch ([Client.NewBatchNotify]): Sends the notifications. The returned
+//   - Notification Batch ([Client.NewNotificationBatch]): Sends the notifications. The returned
 //     [Batch[*Response]] will always be `nil`. Returns any transport/processing error.
 //
 // After calling Call, the builder still contains the sent batch items.

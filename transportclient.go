@@ -153,7 +153,7 @@ func (c *TransportClient) callSingle(ctx context.Context, r any) (*Response, err
 //
 //	client := jsonrpc2.NewTransportClientIO(conn) // Assume conn is an established io.ReadWriter
 //	defer client.Close()
-//	req := jsonrpc2.NewRequestWithParams(1, "arith.add", NewParamsArray([]int{2, 3}))
+//	req := jsonrpc2.NewRequestWithParams(int64(1), "arith.add", jsonrpc2.NewParamsArray([]int{2, 3}))
 //	resp, err := client.Call(context.Background(), req)
 //	if err != nil {
 //	    log.Fatalf("Call failed: %v", err)
@@ -200,7 +200,8 @@ func (c *TransportClient) CallBatch(ctx context.Context, r Batch[*Request]) (Bat
 
 // CallRaw sends a pre-encoded JSON-RPC request ([RawRequest]) and waits for its response.
 // This is useful when the request payload is already available as raw JSON bytes.
-// It decodes the response into a [*Response] struct.
+// The bytes are preserved inside the transport framing and a nil payload is
+// sent as null. It decodes the response into a [*Response] struct.
 //
 // Example:
 //
@@ -243,19 +244,21 @@ func (c *TransportClient) CallRawWithTimeout(ctx context.Context, timeout time.D
 }
 
 // Notify sends a JSON-RPC notification.
-// It encodes the provided [*Notification], sends it to the server, and returns immediately
-// without waiting for any response from the server.
+// It encodes the provided [*Notification] and sends it to the server. A stream
+// notification returns after writing, without waiting for any response. An HTTP
+// notification returns after the HTTP exchange completes and discards the RPC reply.
 //
 // Example:
 //
-//	notif := jsonrpc2.NewNotificationWithParams("logEvent", NewParamsObject(map[string]string{"level": "info", "message": "User logged in"}))
+//	notif := jsonrpc2.NewNotificationWithParams("logEvent", jsonrpc2.NewParamsObject(map[string]string{"level": "info", "message": "User logged in"}))
 //	err := client.Notify(context.Background(), notif)
 //	if err != nil {
 //	    log.Printf("Notify failed: %v", err) // Log error, but don't expect a response error
 //	}
 //
-// An oversized notification may cause the next call on this connection to receive
-// the server’s message-too-large error; use Call when exact attribution matters.
+// An oversized notification may cause the next call on a reused network connection
+// to receive the server’s message-too-large error; use Call when exact attribution matters.
+// HTTP notifications complete the HTTP exchange and discard the RPC reply.
 func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 	if _, err := c.call(ctx, n, true, false, 0); err != nil {
 		return err
@@ -265,8 +268,8 @@ func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 }
 
 // NotifyBatch sends a batch of notifications ([Batch[*Notification]]).
-// It encodes the batch, sends it to the server, and returns immediately.
-// No response is expected or processed.
+// A stream batch returns after writing; an HTTP batch returns after the HTTP
+// exchange completes. No RPC response is processed.
 //
 // Example:
 //
@@ -277,8 +280,9 @@ func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 //	err := client.NotifyBatch(context.Background(), batchNotif)
 //	// ... handle potential send error ...
 //
-// An oversized notification may cause the next call on this connection to receive
-// the server’s message-too-large error; use Call when exact attribution matters.
+// An oversized notification may cause the next call on a reused network connection
+// to receive the server’s message-too-large error; use Call when exact attribution matters.
+// HTTP notifications complete the HTTP exchange and discard the RPC reply.
 func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification]) error {
 	if _, err := c.call(ctx, n, true, false, 0); err != nil {
 		return err
@@ -288,7 +292,9 @@ func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification
 }
 
 // NotifyRaw sends a pre-encoded JSON-RPC notification ([RawNotification]).
-// It sends the raw JSON bytes to the server and returns immediately.
+// It sends the raw JSON bytes to the server, returning after writing on a stream
+// or after the HTTP exchange completes. The bytes are preserved inside the
+// transport framing and a nil payload is sent as null.
 //
 // Example:
 //
@@ -297,8 +303,9 @@ func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification
 //	err := client.NotifyRaw(context.Background(), rawNotif)
 //	// ... handle potential send error ...
 //
-// An oversized notification may cause the next call on this connection to receive
-// the server’s message-too-large error; use Call when exact attribution matters.
+// An oversized notification may cause the next call on a reused network connection
+// to receive the server’s message-too-large error; use Call when exact attribution matters.
+// HTTP notifications complete the HTTP exchange and discard the RPC reply.
 func (c *TransportClient) NotifyRaw(ctx context.Context, n RawNotification) error {
 	if _, err := c.call(ctx, json.RawMessage(n), true, false, 0); err != nil {
 		return err

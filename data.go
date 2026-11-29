@@ -6,8 +6,8 @@ import (
 	"fmt"
 )
 
-// ErrEmptyData is returned by [Data.Unmarshal] when attempting to unmarshal
-// from a Data instance that represents JSON `null` or was not populated.
+// ErrEmptyData is returned by [Data.Unmarshal] when the stored Go value is nil,
+// as in a Data that was not populated. A decoded JSON `null` is kept as raw JSON instead.
 var ErrEmptyData = errors.New("data is empty")
 
 // Data acts as a container for arbitrary JSON data, typically used within
@@ -24,8 +24,8 @@ type Data struct {
 }
 
 // RawMessage returns the underlying [json.RawMessage] if the Data container
-// holds one (which is the typical case after unmarshalling JSON).
-// If the container holds a different type or is empty/null, it returns nil.
+// holds one (which is the typical case after unmarshalling JSON, including a JSON `null`).
+// If the container holds a different type or is unpopulated, it returns nil.
 //
 // Example:
 //
@@ -42,7 +42,7 @@ func (d *Data) RawMessage() json.RawMessage {
 }
 
 // Value returns the underlying Go value stored within the Data container.
-// After unmarshalling JSON, this will typically be a [json.RawMessage] or nil (for JSON null).
+// Decoded JSON, including `null`, is stored as [json.RawMessage]; programmatically supplied values can be nil.
 // This method is less commonly used than [Data.Unmarshal].
 func (d *Data) Value() any {
 	return d.value
@@ -70,7 +70,7 @@ func (d *Data) TypeHint() TypeHint {
 //
 // It returns:
 //   - nil: If unmarshalling is successful.
-//   - [ErrEmptyData]: If the Data container is empty.
+//   - [ErrEmptyData]: If the stored Go value is nil.
 //   - [ErrNotRawMessage]: If the container does not hold a [json.RawMessage] (less common).
 //   - An error from the underlying JSON decoder if the data is invalid or doesn't match `v`.
 //
@@ -128,8 +128,8 @@ func (d *Data) UnmarshalJSON(data []byte) error {
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
-// It marshals the contained Go value into JSON. If the value is [json.RawMessage],
-// it's output directly. If the value is nil (and the field was present), it marshals as JSON `null`.
+// It passes the stored value through encoding/json/v2. If the value is nil
+// (and the field was present), it marshals as JSON `null`.
 func (d *Data) MarshalJSON() ([]byte, error) {
 	if !d.present {
 		return []byte("null"), nil

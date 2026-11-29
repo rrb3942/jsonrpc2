@@ -13,7 +13,8 @@ import (
 // DefaultPacketBufferSize is the default datagram size limit in bytes.
 // It fits the largest IPv4 UDP payload. IPv6 UDP payloads can reach 65527
 // bytes and Unix datagrams can be larger. A datagram over the configured
-// limit is rejected with [ErrJSONTooLarge].
+// limit is discarded, with a best-effort Message too large reply when the
+// sender address is known.
 const DefaultPacketBufferSize = 65507
 
 type streamReadFunc func([]byte) (int, error)
@@ -22,37 +23,57 @@ func (read streamReadFunc) Read(buf []byte) (int, error) {
 	return read(buf)
 }
 
-func (rp *RPCServer) streamReader(ctx context.Context) io.Reader {
+func (rp *RPCServer) streamNext(ctx context.Context) func() (message, error) {
 	if rp.IdleTimeout <= 0 {
-		return rp.stream
+		return newStreamScanner(rp.stream, rp.MaxMessageSize).next
 	}
 
-	return streamReadFunc(func(buf []byte) (int, error) {
-		if conn, ok := rp.stream.(interface{ SetReadDeadline(time.Time) error }); ok {
-			if err := conn.SetReadDeadline(time.Now().Add(rp.IdleTimeout)); err != nil {
-				return 0, err
+	conn, hasDeadline := rp.stream.(interface{ SetReadDeadline(time.Time) error })
+
+	var (
+		pendingDeadline time.Time
+		timer           *time.Timer
+	)
+
+	reader := streamReadFunc(func(buf []byte) (int, error) {
+		if !pendingDeadline.IsZero() {
+			deadline := pendingDeadline
+			pendingDeadline = time.Time{}
+
+			if hasDeadline {
+				if err := conn.SetReadDeadline(deadline); err != nil {
+					return 0, err
+				}
+
+				if err := ctx.Err(); err != nil {
+					return 0, err
+				}
+			} else if rp.closeStream != nil {
+				timer = time.AfterFunc(time.Until(deadline), func() { _ = rp.Close() })
 			}
-
-			if err := ctx.Err(); err != nil {
-				return 0, err
-			}
-
-			return rp.stream.Read(buf)
 		}
 
-		if rp.closeStream == nil {
-			return rp.stream.Read(buf)
-		}
-
-		timer := time.AfterFunc(rp.IdleTimeout, func() { _ = rp.Close() })
-
-		n, err := rp.stream.Read(buf)
-		if !timer.Stop() && err != nil {
-			return n, errors.Join(err, os.ErrDeadlineExceeded)
-		}
-
-		return n, err
+		return rp.stream.Read(buf)
 	})
+	scanner := newStreamScanner(reader, rp.MaxMessageSize)
+
+	return func() (message, error) {
+		// Start the budget now, but arm it only if the frame needs more bytes.
+		pendingDeadline = time.Now().Add(rp.IdleTimeout)
+
+		msg, err := scanner.next()
+
+		if timer != nil {
+			expired := !timer.Stop()
+			timer = nil
+
+			if expired && err != nil {
+				return msg, errors.Join(err, os.ErrDeadlineExceeded)
+			}
+		}
+
+		return msg, err
+	}
 }
 
 // Reads and writes check the transport context after setting an idle deadline.

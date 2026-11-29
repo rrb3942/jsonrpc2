@@ -13,6 +13,9 @@ var (
 	// ErrHTTPEmptyResponse indicates an empty JSON response body from a successful HTTP request.
 	ErrHTTPEmptyResponse = errors.New("jsonrpc2/http: empty JSON response body")
 	// ErrHTTPResponse indicates a non-2xx status without a decodable JSON-RPC reply.
+	// Calls decode eligible application/json replies even on non-2xx statuses. A non-2xx
+	// response without an eligible, decodable reply yields an error wrapping this one.
+	// Notifications ignore the HTTP status.
 	ErrHTTPResponse = errors.New("jsonrpc2/http: HTTP response error")
 	// ErrHTTPNotJSON indicates a successful HTTP response without an application/json Content-Type.
 	ErrHTTPNotJSON = errors.New("jsonrpc2/http: response Content-Type was not application/json")

@@ -41,12 +41,6 @@ func makeParamsFromAny(v any) (Params, error) {
 	return NewParamsRaw(json.RawMessage(raw)), nil
 }
 
-// Client provides a simplified interface for making JSON-RPC 2.0 calls
-// to a server. It wraps a [ClientPool] to manage
-// the underlying connection and automatically handles request IDs.
-//
-// Use [Dial] to create instances connected to a server URI.
-//
 // poolClientInterface defines the subset of ClientPool methods used by Client.
 // This allows mocking the pool for testing.
 type poolClientInterface interface {
@@ -61,7 +55,14 @@ type poolClientInterface interface {
 	Close()
 }
 
-// Client is goroutine-safe.
+// Client provides a simplified interface for making JSON-RPC 2.0 calls
+// to a server. It wraps a [ClientPool] to manage
+// the underlying connection and automatically handles request IDs.
+//
+// Use [Dial] to create instances connected to a server URI.
+//
+// Client is goroutine-safe, except that [Client.SetDefaultTimeout] must be called
+// before the client is shared or synchronized with calls on the client.
 type Client struct {
 	pool           poolClientInterface // Use interface for testability
 	id             atomic.Uint32       // Use atomic type for thread-safe ID generation.
@@ -77,7 +78,8 @@ func (c *Client) nextID() int64 {
 // operations made through this Client. If the duration `d` is greater than zero,
 // a context with this timeout will be derived from the context passed to Call/Notify.
 // If `d` is zero or negative, no default timeout is applied, and the original context's
-// deadline (if any) is used.
+// deadline (if any) is used. Call it before sharing the client, or synchronize it
+// with calls on the client.
 func (c *Client) SetDefaultTimeout(d time.Duration) {
 	c.defaultTimeout = d
 }
@@ -115,7 +117,8 @@ func (c *Client) Call(ctx context.Context, method string, params any) (*Response
 }
 
 // Notify sends a JSON-RPC notification for the given method with the provided parameters.
-// It does not wait for a server response.
+// It does not wait for a server response: stream notifications return after
+// writing. HTTP notifications wait for the HTTP exchange, discard the RPC reply, and can return a response read error.
 // If a default timeout is set via SetDefaultTimeout, it will be applied to the notification attempt.
 // The `params` argument can be any Go type that marshals to a JSON object or array,
 // a prepoulated [Params],

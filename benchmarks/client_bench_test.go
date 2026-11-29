@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	jrpc "github.com/rrb3942/jsonrpc2"
 )
@@ -19,6 +20,10 @@ type cannedStream struct {
 
 func (s *cannedStream) Read(p []byte) (int, error)  { return s.reader.Read(p) }
 func (s *cannedStream) Write(p []byte) (int, error) { s.reader.Reset(s.body); return len(p), nil }
+
+func (*cannedStream) Close() error                     { return nil }
+func (*cannedStream) SetReadDeadline(time.Time) error  { return nil }
+func (*cannedStream) SetWriteDeadline(time.Time) error { return nil }
 
 type cannedHTTP struct {
 	body []byte
@@ -34,7 +39,7 @@ func (t cannedHTTP) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, closeErr
 	}
 	return &http.Response{
-		StatusCode:    200,
+		StatusCode:    http.StatusOK,
 		Status:        "200 OK",
 		Header:        http.Header{"Content-Type": []string{"application/json"}},
 		Body:          io.NopCloser(bytes.NewReader(t.body)),
@@ -54,7 +59,7 @@ func benchmarkClient(b *testing.B, transport, method string, params json.RawMess
 		if i > 0 {
 			raw = append(raw, ',')
 		}
-		raw = fmt.Appendf(raw, `{"jsonrpc":"2.0","result":"record handled","id":%d}`, i+1)
+		raw = fmt.Appendf(raw, `{"jsonrpc":"2.0","result":%q,"id":%d}`, recordHandled, i+1)
 	}
 	if n > 1 {
 		raw = append(raw, ']')
@@ -104,7 +109,7 @@ func benchmarkClient(b *testing.B, transport, method string, params json.RawMess
 }
 
 func BenchmarkClient(b *testing.B) {
-	b.Run("lib=std", func(b *testing.B) {
+	withJSONLibraries(b, func(b *testing.B) {
 		for _, transport := range []string{"http", "stream"} {
 			b.Run("transport="+transport, func(b *testing.B) {
 				for _, tt := range []struct {

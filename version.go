@@ -33,8 +33,8 @@ type Version struct {
 	present bool
 }
 
-// IsValid reports whether the Version has been successfully unmarshaled from
-// the JSON string `"2.0"`. The zero value is invalid.
+// IsValid reports whether the version field was decoded and validated as 2.0.
+// The zero value is invalid.
 func (v *Version) IsValid() bool {
 	return v.present
 }

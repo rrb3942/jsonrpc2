@@ -82,7 +82,7 @@ func (r *Request) IsNotification() bool {
 //
 // Example:
 //
-//	notifReq := jsonrpc2.NewNotification("logEvent", jsonrpc2.NewParamsArray([]any{"system start"}))
+//	notifReq := jsonrpc2.NewNotificationWithParams("logEvent", jsonrpc2.NewParamsArray([]any{"system start"}))
 //	req := notifReq.AsRequest() // req is now a *Request, but IsNotification() is true
 //
 //	if n := req.AsNotification(); n != nil {

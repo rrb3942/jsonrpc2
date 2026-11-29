@@ -30,8 +30,8 @@ type HTTPHandler struct {
 	// Can be set after creating the handler with NewHTTPHandler.
 	Binder Binder
 
-	// MaxBytes specifies the maximum number of bytes to read from the request body.
-	// A nonpositive value allows bodies of any size.
+	// MaxBytes is the maximum accepted request-body size in bytes; a nonpositive
+	// value disables the limit.
 	// Can be set after creating the handler with NewHTTPHandler.
 	MaxBytes int64
 

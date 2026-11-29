@@ -111,7 +111,7 @@ func NewClientPool(nctx context.Context, config ClientPoolConfig) (*ClientPool, 
 // Example (using a custom dialer for TLS with specific config):
 //
 //	customTLSConfig := &tls.Config{ /* ... */ }
-//	customDialer := func(ctx context.Context, uri string) (*jsonrpc2.Client, error) {
+//	customDialer := func(ctx context.Context, uri string) (*jsonrpc2.TransportClient, error) {
 //	    // Example: Parse URI, dial with custom TLS config
 //	    // urlInfo, _ := url.Parse(uri) ... addr := urlInfo.Host ...
 //	    addr := "secure.example.com:443" // Simplified for example
@@ -120,7 +120,7 @@ func NewClientPool(nctx context.Context, config ClientPoolConfig) (*ClientPool, 
 //	    if err != nil {
 //	        return nil, err
 //	    }
-//	    return jsonrpc2.NewClientIO(conn), nil
+//	    return jsonrpc2.NewTransportClientIO(conn), nil
 //	}
 //
 //	config := jsonrpc2.ClientPoolConfig{ URI: "tls://secure.example.com:443", /* ... */ }
@@ -281,7 +281,7 @@ func isOversizedRejection(resp *Response) bool {
 	return resp != nil && resp.ID.IsNull() && !resp.Error.IsZero() && resp.Error.Code == ErrMessageTooLarge.Code
 }
 
-// Call acquires a client connection from the pool, sends the request using [Client.Call],
+// Call acquires a client connection from the pool, sends the request using [TransportClient.Call],
 // and returns the response.
 // If a retryable error occurs (e.g., network issue), it automatically retries the call
 // with a new connection up to the configured number of retries ([ClientPoolConfig.Retries]).
@@ -327,7 +327,7 @@ func (cp *ClientPool) Call(ctx context.Context, req *Request) (resp *Response, e
 }
 
 // CallBatch acquires a client connection from the pool, sends the batch request
-// using [Client.CallBatch], and returns the batch response.
+// using [TransportClient.CallBatch], and returns the batch response.
 // Handles retries similarly to [ClientPool.Call].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
 func (cp *ClientPool) CallBatch(ctx context.Context, req Batch[*Request]) (resp Batch[*Response], err error) {
@@ -354,7 +354,7 @@ func (cp *ClientPool) CallBatch(ctx context.Context, req Batch[*Request]) (resp 
 }
 
 // CallRaw acquires a client connection from the pool, sends the raw request
-// using [Client.CallRaw], and returns the response.
+// using [TransportClient.CallRaw], and returns the response.
 // Handles retries similarly to [ClientPool.Call].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
 func (cp *ClientPool) CallRaw(ctx context.Context, req RawRequest) (resp *Response, err error) {
@@ -408,7 +408,7 @@ func (cp *ClientPool) CallRawWithTimeout(ctx context.Context, timeout time.Durat
 }
 
 // Notify acquires a client connection from the pool and sends the notification
-// using [Client.Notify]. Since notifications don't receive responses, this method
+// using [TransportClient.Notify]. Since notifications don't receive responses, this method
 // only returns errors related to acquiring a connection or sending the notification.
 // Handles retries similarly to [ClientPool.Call].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
@@ -422,7 +422,9 @@ func (cp *ClientPool) CallRawWithTimeout(ctx context.Context, timeout time.Durat
 //	}
 //
 // An oversized notification may cause the next call on its connection to receive
-// the server’s message-too-large error; use Call when exact attribution matters.
+// the server’s message-too-large error when it is a reused network connection;
+// use Call when exact attribution matters. HTTP notifications wait for the HTTP
+// exchange, discard the RPC reply, and can return a response read error.
 func (cp *ClientPool) Notify(ctx context.Context, notify *Notification) (err error) {
 	for range cp.retries {
 		if cerr := ctx.Err(); cerr != nil {
@@ -447,11 +449,13 @@ func (cp *ClientPool) Notify(ctx context.Context, notify *Notification) (err err
 }
 
 // NotifyBatch acquires a client connection from the pool and sends the batch notification
-// using [Client.NotifyBatch].
+// using [TransportClient.NotifyBatch].
 // Handles retries similarly to [ClientPool.Notify].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
 // An oversized notification may cause the next call on its connection to receive
-// the server’s message-too-large error; use Call when exact attribution matters.
+// the server’s message-too-large error when it is a reused network connection;
+// use Call when exact attribution matters. HTTP notifications wait for the HTTP
+// exchange, discard the RPC reply, and can return a response read error.
 func (cp *ClientPool) NotifyBatch(ctx context.Context, notify Batch[*Notification]) (err error) {
 	for range cp.retries {
 		if cerr := ctx.Err(); cerr != nil {
@@ -476,11 +480,13 @@ func (cp *ClientPool) NotifyBatch(ctx context.Context, notify Batch[*Notificatio
 }
 
 // NotifyRaw acquires a client connection from the pool and sends the raw notification
-// using [Client.NotifyRaw].
+// using [TransportClient.NotifyRaw].
 // Handles retries similarly to [ClientPool.Notify].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
 // An oversized notification may cause the next call on its connection to receive
-// the server’s message-too-large error; use Call when exact attribution matters.
+// the server’s message-too-large error when it is a reused network connection;
+// use Call when exact attribution matters. HTTP notifications wait for the HTTP
+// exchange, discard the RPC reply, and can return a response read error.
 func (cp *ClientPool) NotifyRaw(ctx context.Context, notify RawNotification) (err error) {
 	for range cp.retries {
 		if cerr := ctx.Err(); cerr != nil {

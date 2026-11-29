@@ -20,7 +20,8 @@ var DefaultOnHandlerPanic = func(ctx context.Context, req *Request, rec any) {
 //
 // Callbacks are typically assigned to an [RPCServer] instance *before* its [RPCServer.Run]
 // method is called, often using a [Binder]. Callbacks should be safe for concurrent use
-// if the server processes requests concurrently (i.e., [RPCServer.NoRoutines] is false).
+// if the server processes requests concurrently, which is when [RPCServer.NoRoutines] is
+// false, or when a batch is processed with [RPCServer.SerialBatch] false.
 //
 // Callbacks should *not* modify the [RPCServer] state directly.
 //
@@ -48,8 +49,9 @@ type Callbacks struct {
 	// depending on the underlying stream/connection behaviour.
 	OnExit func(ctx context.Context, err error)
 
-	// OnDecodingError is called when the server fails to decode an incoming message
-	// or rejects an invalid JSON-RPC request object.
+	// OnDecodingError receives the parse and validation errors the RPC server reports:
+	// a message that fails to parse, an invalid JSON-RPC request object, or
+	// [ErrJSONTooLarge].
 	// The `raw` parameter can contain a complete request object rejected during
 	// validation, or it can be incomplete or nil when decoding fails.
 	// The `err` parameter provides details about the decoding failure (e.g.,
@@ -57,12 +59,12 @@ type Callbacks struct {
 	// Errors such as packet decode failures may be wrapped, so use [errors.As] or [errors.Is] to match them.
 	OnDecodingError func(ctx context.Context, raw json.RawMessage, err error)
 
-	// OnEncodingError is called when the server fails to encode a response object
-	// before sending it back to the client.
-	// The `value` parameter is the response object ([*Response] or `[]any` for batches)
-	// that failed to encode.
-	// The `err` parameter provides details about the encoding failure. This might
-	// indicate issues like unsupported types within the response data.
+	// OnEncodingError receives response encoding errors and stream or packet write errors.
+	// HTTP's final [http.ResponseWriter] Write error is not reported.
+	// The `value` parameter is the response that failed: a [*Response], a [json.RawMessage],
+	// or a batch `[]any`.
+	// The `err` parameter provides details about the failure, such as unsupported
+	// types within the response data or a transport write error.
 	OnEncodingError func(ctx context.Context, value any, err error)
 
 	// OnHandlerPanic is called when a panic occurs within the user-provided [Handler]

@@ -177,7 +177,7 @@ func (b *Batch[B]) Index(id ID) int {
 // Example:
 //
 //	batch := jsonrpc2.NewBatch[*jsonrpc2.Request](0)
-//	req1 := jsonrpc2.NewRequest("method", 1, nil)
+//	req1 := jsonrpc2.NewRequest(int64(1), "method")
 //	batch.Add(req1)
 //	foundReq, ok := batch.Get(jsonrpc2.NewID(int64(1)))
 //	fmt.Println(ok, foundReq.Method) // Output: true method

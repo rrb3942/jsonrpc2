@@ -13,11 +13,15 @@ This library facilitates communication between clients and servers using JSON-RP
 *   **Transport Agnostic**: Supports various underlying transports:
     *   Stream-based connections (`net.Conn` like TCP, Unix sockets) via `Server.Serve` and `Client`.
     *   Packet-based connections (`net.PacketConn` like UDP, Unix datagram) via `Server.ServePacket` and `Client`.
-    *   HTTP(S) via `HTTPHandler` for servers and `NewHTTPBridge` for clients.
-*   **Request Validation**: Servers require `"jsonrpc":"2.0"` and a string `method`. They reject case variants of the four standard request member names with `-32600 Invalid Request` and a null ID. Other extension members are accepted.
+    *   HTTP(S) via `HTTPHandler` for servers and `DialTransport` for clients.
+*   **Request Validation**: Servers require `"jsonrpc":"2.0"` and a non-empty string `method`.
+    *   Envelope member names (`jsonrpc`, `method`, `params`, `id`) match case-sensitively; any other member, including a case variant such as `"Method"`, is ignored.
+    *   A duplicate envelope member is `-32600 Invalid Request`, as is an empty `method`.
+    *   Malformed UTF-8 bytes and unpaired surrogate escapes are `-32700 Parse Error`s.
+*   **JSON**: The built-in codecs use `encoding/json/v2` and `jsontext` for typed values and parsing, and JSON handling is not pluggable. Case-sensitive matching is the default, since v2 honors a `case:ignore` tag. The public API still uses encoding/json's `RawMessage` and `Number`. Errors include `*jsontext.SyntacticError` and `*json.SemanticError` for parsing and conversion, as well as transport errors and package sentinels.
+*   **Framing**: HTTP adds no framing newline. The stream writer appends `\n` after each payload, for server responses and client requests, and keeps any whitespace that raw JSON carries. A receiver with a stream size limit counts that separator toward its next message. Raw JSON is written verbatim, whereas the pre-v0.2.0 default encoder compacted raw payloads.
+*   **Requirements**: Go 1.27.
 *   **Extensible**: Easily integrate custom logic:
-    *   **Pluggable JSON Libraries**: Replace the standard `encoding/json` by overriding package-level variables (`Marshal`, `Unmarshal`, `NewJSONEncoder`, `NewJSONDecoder`). Use libraries like `github.com/bytedance/sonic` or others.
-    *   **Custom Encoders/Decoders**: Implement the `Encoder`, `Decoder`, `PacketEncoder`, or `PacketDecoder` interfaces for fine-grained control over message processing and transport interaction.
     *   **Middleware/Hooks**: Use `Binder` for server lifecycle management and `Callbacks` for event handling (errors, panics).
     *   **Method Routing**: Use `MethodMux` to route incoming requests to specific handler functions based on the method name.
 *   **Concurrency Control**: Configure server-side concurrency using `RPCServer` options (`NoRoutines`, `SerialBatch`).
@@ -106,7 +110,7 @@ func main() {
 	var result map[string]string // Variable to hold the result
 
 	// Call the "echo" method on the server
-	// BasicClient handles request ID generation.
+	// Client handles request ID generation.
 	// Pass params directly (must be marshalable to JSON object/array or nil).
 	response, err := client.Call(ctx, "echo", params)
 	if err != nil {
@@ -132,7 +136,15 @@ func main() {
 
 ## Message size limits
 
-Servers reject requests exceeding a configured decoder limit with JSON-RPC error `ErrMessageTooLarge` (code -32001). HTTP also returns status 413 when `MaxBytes` is exceeded. Stream replies are best-effort: a sufficiently large request may reset the connection before the client reads the response, so a plain connection error remains a transport failure. An oversized notification may leave a null-ID rejection that the next call on the connection receives; use Call when exact attribution matters.
+`Server.MaxMessageSize` and `RPCServer.MaxMessageSize` apply to stream and packet servers, and `Server.MaxMessageSize` also sets `HTTPHandler.MaxBytes`; `HTTPHandler.MaxBytes` can also be set directly. Servers reject larger requests with JSON-RPC error `ErrMessageTooLarge` (code -32001). A nonpositive `MaxMessageSize` disables the stream limit and selects `DefaultPacketBufferSize` for packets. On streams the limit counts the bytes read for one message, including whitespace before its value. Each packet routine allocates the effective datagram limit plus one byte, so a large limit shared with packet servers costs that much per routine. An oversized datagram is discarded, with a best-effort Message too large reply when the sender address is known; larger limits accommodate IPv6 UDP and Unix datagrams. HTTP also returns status 413 when `MaxBytes` is exceeded. HTTP response bodies read by `DialTransport` have no size limit, as with net/http's client. Stream replies are best-effort: a sufficiently large request may reset the connection before the client reads the response, so a plain connection error remains a transport failure. An oversized notification may leave a null-ID rejection that the next call on a reused network connection receives; use Call when exact attribution matters.
+
+## Idle timeout
+
+`Server.IdleTimeout` and `RPCServer.IdleTimeout` apply per message. A positive timeout sets one stream read deadline per message (installed on the message's first underlying read) and one write deadline per response. If the stream lacks the applicable deadline method, the server closes it when it can be closed. Packet routines set deadlines on their shared socket. A nonpositive value disables the timeout.
+
+## Client notes
+
+`DialTransport` and the default `Dial` configuration dial network transports immediately (`DialWithConfig` can defer acquisition); HTTP connects on the first request, so the first HTTP request can still fail after a successful dial. Stream notifications return after writing; HTTP notifications wait for the HTTP exchange, discard the RPC reply, and can return a response read error. Configure `Client.SetDefaultTimeout` before sharing the client, or synchronize it with calls on the client.
 
 ## License
 

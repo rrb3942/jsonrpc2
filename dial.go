@@ -10,14 +10,14 @@ import (
 	"strings"
 )
 
-// Dial establishes a JSON-RPC 2.0 client connection to the specified destination URI.
+// DialTransport establishes a JSON-RPC 2.0 client connection to the specified destination URI.
 // It returns a [*TransportClient] ready for making RPC calls.
 //
 // The `destURI` format is `scheme:address` or an http/https URL.
 //
 // Supported Schemes:
 //   - `tcp`, `tcp4`, `tcp6`: Establishes a standard TCP connection. Address is `host:port`.
-//   - `udp`, `udp4`, `udp6`: Uses UDP. Address is `host:port`. Note: UDP is connectionless; `Dial` sets up the local side.
+//   - `udp`, `udp4`, `udp6`: Uses UDP. Address is `host:port`. Note: UDP is connectionless; `DialTransport` sets up the local side.
 //   - `unix`, `unixgram`, `unixpacket`: Connects to a Unix domain socket. Address is the socket file path.
 //   - `http`, `https`: Connects via HTTP(S). The full URL is used.
 //   - `tls`: Establishes a TLS connection over TCP. Address is `host:port`. Uses default [*tls.Config].
@@ -33,7 +33,12 @@ import (
 //   - `unix:///tmp/mysocket.sock`
 //   - `tls:127.0.0.1:9443`
 //
-// Returns [ErrUnknownScheme] if the scheme is not supported.
+// DialTransport creates a client for the destination URI. Network transports dial
+// immediately; HTTP connects on the first request. HTTP response bodies are read without a size limit, as with the net/http client.
+//
+// Schemes are matched by prefix (`tcp`, `udp`, `tls`, `unix`, `http`), so `httpx:`
+// returns a client that fails on use. [ErrUnknownScheme] is returned only when
+// no prefix matches.
 // Other errors may be returned from underlying network or TLS dialers, or URL parsing.
 func DialTransport(ctx context.Context, destURI string) (*TransportClient, error) {
 	uri, err := url.Parse(destURI)
@@ -107,7 +112,8 @@ func dialTLS(ctx context.Context, network, addr string) (*TransportClient, error
 //
 // It internally creates a [ClientPool] using default settings, but explicitly sets
 // AcquireOnCreate=true to ensure the connection is established and validated
-// immediately during the dial process. The underlying connection management
+// immediately during the dial process for network transports; HTTP connects on the
+// first request. The underlying connection management
 // and retries are handled by the pool.
 //
 // Use [DialWithConfig] for more control over pool settings like timeouts and size.
@@ -122,8 +128,7 @@ func dialTLS(ctx context.Context, network, addr string) (*TransportClient, error
 //	defer bc.Close()
 //	bc.SetDefaultTimeout(5 * time.Second) // Optional: Set default timeout
 //
-//	var result string
-//	response, err = bc.Call(context.Background(), "echo", []string{"hello"}))
+//	response, err := bc.Call(context.Background(), "echo", []string{"hello"})
 //	// ... handle result/error ...
 func Dial(ctx context.Context, destURI string) (*Client, error) {
 	// Create a default config, explicitly setting AcquireOnCreate=true
@@ -162,8 +167,7 @@ func Dial(ctx context.Context, destURI string) (*Client, error) {
 //	}
 //	defer bc.Close()
 //
-//	var result string
-//	response, err = bc.Call(context.Background(), "echo", []string{"hello"})
+//	response, err := bc.Call(context.Background(), "echo", []string{"hello"})
 //	// ... handle result/error ...
 func DialWithConfig(ctx context.Context, config ClientPoolConfig) (*Client, error) {
 	// Create the pool using the provided config and the default DialTransport function.

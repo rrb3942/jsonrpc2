@@ -37,10 +37,11 @@ const (
 //   - NoRoutines: If true, processes each incoming request or batch synchronously within
 //     the main [RPCServer.Run] loop. If false (default), spawns a new goroutine for each
 //     request or batch. Batch members may still be processed concurrently based on SerialBatch.
-//   - WaitOnClose: If true, when [RPCServer.Run] is shutting down (due to context
-//     cancellation or connection error), it waits for all active request-handling
-//     goroutines to complete before returning. If false (default), it cancels the
-//     internal context immediately and then waits.
+//   - WaitOnClose: If true, when [RPCServer.Run] shuts down on its own (a connection
+//     error or fatal stream error), it defers cancelling handler contexts until active
+//     request-handling goroutines return. If false (default), it cancels them immediately
+//     and then waits. Cancelling the parent context passed to Run still propagates to
+//     handlers immediately.
 //   - MaxBatch: A positive limit rejects any larger batch in its entirety.
 //   - RejectNotifications: If true, valid notifications receive an Invalid Request error.
 //
@@ -57,12 +58,19 @@ type RPCServer struct {
 	Handler     Handler
 	closeStream func() error
 	responseBuf []byte
-	// IdleTimeout bounds each read and write. A nonpositive value disables it.
+	// IdleTimeout applies per message. A positive timeout sets one stream read
+	// deadline per message (installed on the message's first underlying read) and
+	// one write deadline per response. If the stream lacks the applicable deadline
+	// method, the server closes it when it can be closed. Packet routines set
+	// deadlines on their shared socket. A nonpositive value disables it.
 	IdleTimeout time.Duration
 	MaxBatch    int
-	// MaxMessageSize includes leading whitespace on streams. A nonpositive
-	// value leaves streams unlimited and selects DefaultPacketBufferSize for
-	// packets. Each packet routine holds a read buffer of MaxMessageSize + 1
+	// MaxMessageSize limits the bytes read for one message. On streams that
+	// count includes any whitespace (such as the newline after the previous
+	// message) before the value, and exceeding it gives ErrJSONTooLarge. A
+	// nonpositive value leaves streams unlimited and selects
+	// DefaultPacketBufferSize for packets, where it is the largest datagram
+	// accepted. Each packet routine holds a read buffer of MaxMessageSize + 1
 	// bytes when a positive limit is set. Limits near math.MaxInt64 cannot be
 	// allocated for packet transports.
 	MaxMessageSize      int64
@@ -246,10 +254,13 @@ func (rp *RPCServer) exit(ctx context.Context, err error) error {
 }
 
 // Run reads and processes requests until cancellation, a transport error, or a
-// fatal stream error. A malformed or oversized datagram receives an error reply
-// and processing continues. With WaitOnClose, Run waits for active handlers
-// before canceling them and closing the transport. Otherwise it cancels them
-// before waiting. Run calls [Callbacks.OnExit] after cleanup.
+// fatal stream error. Malformed input handling varies by transport: a stream
+// syntax error gets a Parse Error reply and then serving stops (a frame cut short
+// by EOF gets no reply), while a packet server's Parse Error and Message too large
+// replies are best effort, skipped without a sender address, and serving continues. On server-initiated shutdown, WaitOnClose defers
+// cancelling handlers until active handlers return; otherwise Run cancels them
+// before waiting. Cancelling the parent context propagates to handlers immediately.
+// Run calls [Callbacks.OnExit] after cleanup.
 func (rp *RPCServer) Run(ctx context.Context) error {
 	return rp.run(ctx, nil)
 }
@@ -313,7 +324,7 @@ func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) 
 		buffer := make([]byte, size+1)
 		next = func() (message, error) { return rp.readPacket(transportCtx, buffer) }
 	} else {
-		next = newStreamScanner(rp.streamReader(transportCtx), rp.MaxMessageSize).next
+		next = rp.streamNext(transportCtx)
 	}
 
 	for sctx.Err() == nil {

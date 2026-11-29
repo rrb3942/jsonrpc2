@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -192,6 +193,157 @@ func TestRPCServer_StreamReadTimeout(t *testing.T) {
 		cancel()
 		assert.ErrorIs(t, err, os.ErrDeadlineExceeded, "supports deadlines=%t", deadlines)
 	}
+}
+
+func TestRPCServer_StreamReadTimeoutBoundsWholeMessage(t *testing.T) {
+	const (
+		idleTimeout = 200 * time.Millisecond
+		byteSpacing = 10 * time.Millisecond
+	)
+
+	for _, mode := range []string{"deadline", "close-only"} {
+		t.Run(mode, func(t *testing.T) {
+			client, conn := net.Pipe()
+
+			defer client.Close()
+
+			observed := &observedStreamRead{Conn: conn}
+
+			var stream io.ReadWriter = observed
+			if mode == "close-only" {
+				stream = struct{ io.ReadWriteCloser }{observed}
+			}
+
+			server := NewStreamServer(stream, NewFuncHandler(testHandler))
+			server.IdleTimeout = idleTimeout
+			server.NoRoutines = true
+
+			var decodeCallbacks int
+
+			server.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) { decodeCallbacks++ }
+
+			ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+			defer cancel()
+
+			fed := make(chan struct{})
+
+			go func() {
+				defer close(fed)
+
+				ticker := time.NewTicker(byteSpacing)
+				defer ticker.Stop()
+
+				for i := range len(reqPingBody) {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+					}
+
+					if _, err := io.WriteString(client, reqPingBody[i:i+1]); err != nil {
+						return
+					}
+				}
+			}()
+
+			err := server.Run(ctx)
+			assert.NoError(t, ctx.Err(), "the message timeout should fire before the test context")
+			assert.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			assert.Zero(t, observed.written.Len(), "the trickled request must not complete")
+			assert.Zero(t, decodeCallbacks)
+			cancel()
+			<-fed
+		})
+	}
+}
+
+func TestRPCServer_DispatchesBufferedNotificationsAfterPeerClose(t *testing.T) {
+	const notifications = `{"jsonrpc":"2.0","method":"a"}{"jsonrpc":"2.0","method":"b"}`
+
+	for _, tt := range []struct {
+		name       string
+		noRoutines bool
+	}{
+		{"synchronous", true},
+		{"concurrent", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			peer, conn := net.Pipe()
+			defer peer.Close()
+			defer conn.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+			defer cancel()
+
+			require.NoError(t, peer.SetWriteDeadline(time.Now().Add(serverTestTimeout)))
+
+			firstStarted := make(chan struct{})
+			peerClosed := make(chan struct{})
+			written := make(chan error, 1)
+			methods := make(chan string, 2)
+
+			go func() {
+				defer close(peerClosed)
+				defer peer.Close()
+
+				_, err := io.WriteString(peer, notifications)
+
+				written <- err
+
+				if err != nil {
+					return
+				}
+
+				select {
+				case <-firstStarted:
+				case <-ctx.Done():
+				}
+			}()
+
+			stream := &deadlineAfterPeerClose{Conn: conn, peerClosed: peerClosed}
+			server := NewStreamServer(stream, NewFuncHandler(func(_ context.Context, req *Request) (any, error) {
+				if req.Method == "a" {
+					close(firstStarted)
+					<-peerClosed
+				}
+
+				methods <- req.Method
+
+				return "ok", nil
+			}))
+			server.IdleTimeout = serverTestTimeout
+			server.NoRoutines = tt.noRoutines
+
+			_ = server.Run(ctx)
+
+			require.NoError(t, <-written)
+			assert.NoError(t, ctx.Err())
+			close(methods)
+
+			var got []string
+
+			for method := range methods {
+				got = append(got, method)
+			}
+
+			assert.ElementsMatch(t, []string{"a", "b"}, got)
+		})
+	}
+}
+
+type deadlineAfterPeerClose struct {
+	net.Conn
+	peerClosed <-chan struct{}
+	firstSet   atomic.Bool
+}
+
+func (c *deadlineAfterPeerClose) SetReadDeadline(deadline time.Time) error {
+	// Make a second deadline update observe the peer close even if the handler runs asynchronously.
+	if c.firstSet.Swap(true) {
+		<-c.peerClosed
+	}
+
+	return c.Conn.SetReadDeadline(deadline)
 }
 
 func TestRPCServer_StreamWriteInterruption(t *testing.T) {

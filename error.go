@@ -36,6 +36,10 @@ var (
 // and [Error.Data] fields (note: Data is of type [ErrorData]). Check if an
 // Error instance is uninitialized using [Error.IsZero].
 //
+// A server's Invalid Request errors for invalid request envelopes and invalid batch
+// elements carry the request scanner's diagnostic in Data. Empty-batch, batch-limit
+// and notification-policy errors carry their own data or none.
+//
 // See: https://www.jsonrpc.org/specification#error_object
 //
 //nolint:govet // Field order matches spec examples for clarity, not strict requirement.

@@ -32,7 +32,7 @@ func NewNotification(method string) *Notification {
 //
 // Example:
 //
-//	notif := jsonrpc2.NewNotificationWithParams("system.log", jsonrpc2.NewParamsArray([]any{"User logged out", []map[string]any{"userId": 123}))
+//	notif := jsonrpc2.NewNotificationWithParams("system.log", jsonrpc2.NewParamsArray([]any{"User logged out", map[string]any{"userId": 123}}))
 //	// Marshals to: {"jsonrpc":"2.0","method":"system.log","params":["User logged out",{"userId":123}]}
 func NewNotificationWithParams(method string, p Params) *Notification {
 	return &Notification{Method: method, Params: p}

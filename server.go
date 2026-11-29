@@ -37,8 +37,8 @@ const (
 	DefaultHTTPShutdownTimeout = 30
 )
 
-// ErrUnknownScheme indicates that the URI provided to [Server.ListenAndServe] has a scheme
-// that is not supported (e.g., "ftp").
+// ErrUnknownScheme indicates that the URI provided to [Server.ListenAndServe] or
+// [DialTransport] has a scheme that is not supported (e.g., "ftp").
 var ErrUnknownScheme = errors.New("jsonrpc2: unknown scheme in uri")
 
 // Server manages listening for incoming JSON-RPC 2.0 connections or packets
@@ -72,11 +72,14 @@ type Server struct {
 	// The default, nil, makes Serve retry silently.
 	OnAcceptError func(err error, delay time.Duration)
 
-	// MaxMessageSize bounds the bytes in a message, including leading whitespace
-	// on streams. Each packet routine holds a buffer of MaxMessageSize + 1
-	// bytes when the limit is positive. See [RPCServer.MaxMessageSize].
+	// MaxMessageSize bounds the bytes in a message. On streams it includes
+	// whitespace before the value. It is copied to each stream or packet [RPCServer],
+	// and used as MaxBytes on the HTTP handler. Each packet routine holds a buffer
+	// of MaxMessageSize + 1 bytes when the limit is positive, so a stream-sized
+	// limit costs that much per packet routine; use a Binder to set a smaller
+	// limit for packets. See [RPCServer.MaxMessageSize].
 	MaxMessageSize int64
-	// IdleTimeout is copied to each stream or packet [RPCServer].
+	// IdleTimeout is copied to each stream or packet [RPCServer]; see [RPCServer.IdleTimeout].
 	IdleTimeout time.Duration
 
 	// HTTPReadTimeout sets the ReadHeaderTimeout for the internal http.Server

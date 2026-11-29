@@ -51,7 +51,9 @@ func NewParamsObject[K comparable, V any, P ~map[K]V](v P) Params {
 // include them directly in a request without further encoding/decoding cycles
 // until the final processing stage.
 //
-// It is also used when you need to Marshal a custom struct to use a parameters.
+// The bytes are trusted: the client wire writer inserts nonempty raw params
+// without validation or compaction, so invalid JSON produces an invalid request,
+// and omits empty raw params.
 func NewParamsRaw(v json.RawMessage) Params {
 	// Note: Internally uses NewParamsArray, treating RawMessage as []byte.
 	return NewParamsArray(v)
