@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -919,4 +920,70 @@ func TestHTTPHandler_ServeHTTP_BatchContextCancellation(t *testing.T) {
 	}))
 	handler.ServeHTTP(httptest.NewRecorder(), req)
 	assert.EqualValues(t, 1, observed.Load())
+}
+
+type emptyThenEOFDecoder struct {
+	*StreamDecoder
+	called bool
+}
+
+func (d *emptyThenEOFDecoder) Decode(context.Context, any) error {
+	if d.called {
+		return io.EOF
+	}
+
+	d.called = true
+
+	return nil
+}
+
+func TestHTTPHandler_ServeHTTP_EmptyDecode(t *testing.T) {
+	for _, tc := range []struct {
+		newDecoder NewDecoderFunc
+		name       string
+		body       string
+	}{
+		{name: "bracket", body: "]"},
+		{name: "brace", body: "}"},
+		{name: "after request", body: reqPingBody + "]"},
+		{
+			name: "empty then EOF",
+			newDecoder: func(r io.Reader) Decoder {
+				return &emptyThenEOFDecoder{StreamDecoder: NewStreamDecoder(r)}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+
+			handler := NewHTTPHandler(countingPingHandler(&calls))
+
+			handler.NewDecoder = tc.newDecoder
+			if handler.NewDecoder == nil {
+				handler.NewDecoder = func(r io.Reader) Decoder { return newStrayDelimiterDecoder(r) }
+			}
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+
+			rr := httptest.NewRecorder()
+			done := make(chan struct{})
+
+			go func() {
+				defer close(done)
+
+				handler.ServeHTTP(rr, req)
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(emptyDecodeTimeout):
+				t.Fatalf("ServeHTTP(%q) did not return within %s", tc.body, emptyDecodeTimeout)
+			}
+
+			assert.Equal(t, http.StatusOK, rr.Code, "status for %q", tc.body)
+			assert.JSONEq(t, parseErrorReply, rr.Body.String(), "body for %q", tc.body)
+			assert.Zero(t, calls.Load(), "handler calls for %q", tc.body)
+		})
+	}
 }

@@ -83,7 +83,7 @@ func NewHTTPHandler(handler Handler) *HTTPHandler {
 //  4. Adds the HTTP request to the context using [CtxHTTPRequest] and decodes the body using
 //     NewDecoder, applying MaxBytes if positive. Exceeding either read limit yields 413
 //     with a JSON-RPC Message too large error. Other body read failures yield 400 with no body.
-//  5. Requires a single JSON value followed by EOF. Empty and multi-value bodies
+//  5. Requires a single non-empty JSON value followed by EOF. Empty and multi-value bodies
 //     yield 200 with a JSON-RPC Parse error. Malformed bodies also yield a Parse
 //     error if the decoder reports [*json.SyntaxError] or [io.ErrUnexpectedEOF],
 //     as encoding/json does. Other syntax errors yield 400. These rejections
@@ -119,11 +119,17 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 
 	dec := &oneShotDecoder{Decoder: h.NewDecoder(body)}
 
+	err := dec.Decoder.Decode(sctx, &dec.raw)
+	if !checkHTTPDecode(resp, err, err == nil && len(dec.raw) > 0) {
+		_ = dec.Close()
+
+		return
+	}
+
 	var extra json.RawMessage
 
-	// Require EOF before the RPCServer can dispatch the leading value.
-	if !checkHTTPDecode(resp, dec.Decoder.Decode(sctx, &dec.raw), false) ||
-		!checkHTTPDecode(resp, dec.Decoder.Decode(sctx, &extra), true) {
+	err = dec.Decoder.Decode(sctx, &extra)
+	if !checkHTTPDecode(resp, err, errors.Is(err, io.EOF)) {
 		_ = dec.Close()
 
 		return
@@ -159,16 +165,15 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// checkHTTPDecode writes a rejection when the decoder does not return the
-// expected value or EOF. Size errors are checked first so a decoder that
-// joins a size error with EOF still yields 413.
-func checkHTTPDecode(resp http.ResponseWriter, err error, wantEOF bool) bool {
+// checkHTTPDecode accepts the decode when ok is true and there is no size error.
+// Size errors take precedence so a decoder that joins a size error with EOF still yields 413.
+func checkHTTPDecode(resp http.ResponseWriter, err error, ok bool) bool {
 	if errors.Is(err, ErrJSONTooLarge) || isMaxBytesError(err) {
 		writeHTTPRPCError(resp, http.StatusRequestEntityTooLarge, ErrMessageTooLarge)
 		return false
 	}
 
-	if (wantEOF && errors.Is(err, io.EOF)) || (!wantEOF && err == nil) {
+	if ok {
 		return true
 	}
 

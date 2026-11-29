@@ -388,6 +388,8 @@ func (rp *RPCServer) Close() error {
 //   - JSON syntax errors ([json.SyntaxError]): A JSON-RPC Parse Error response is sent.
 //     For stream-based decoders, Run returns immediately as the stream state is uncertain.
 //     For packet-based decoders, Run continues processing subsequent packets.
+//   - If a stream decoder returns an empty value without an error, Run sends a
+//     JSON-RPC Parse Error response and returns [ErrParseError].
 //   - JSON type errors ([json.UnmarshalTypeError]): A JSON-RPC Invalid Request error
 //     response is sent. Run continues processing as the stream/packet state is likely recoverable.
 //   - [ErrJSONTooLarge]: A Message too large response is sent best-effort and Run returns.
@@ -475,8 +477,17 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 			return // Return the error that caused the exit.
 		}
 
-		// Ignore empty messages (might happen with certain decoders/transports).
+		// An empty stream decode may leave the input unchanged. Packet decoders
+		// can continue because each read consumes a packet.
 		if len(buf) == 0 {
+			if _, ok := rp.decoder.(*decoderShim); ok {
+				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrParseError), from)
+				rp.Callbacks.runOnDecodingError(sctx, buf, ErrParseError)
+				err = ErrParseError
+
+				return
+			}
+
 			continue
 		}
 
