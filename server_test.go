@@ -1,6 +1,7 @@
 package jsonrpc2
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -444,6 +449,183 @@ func TestServer_Serve(t *testing.T) {
 	assert.ErrorIs(t, err, expectedErr, "Serve error should wrap the Accept error")
 }
 
+type acceptFuncListener struct {
+	*mockListener
+	accept func() (net.Conn, error)
+}
+
+func (l *acceptFuncListener) Accept() (net.Conn, error) {
+	return l.accept()
+}
+
+func temporaryAcceptError() error {
+	return &net.OpError{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept4", syscall.EMFILE)}
+}
+
+func TestServer_Serve_RetriesTemporaryAcceptError(t *testing.T) {
+	client, conn := net.Pipe()
+	defer client.Close()
+	defer conn.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	listener := newMockListener("127.0.0.1:0")
+	acceptErr := temporaryAcceptError()
+	attempts := 0
+	server := NewServer(NewFuncHandler(testHandler))
+	done := make(chan error, 1)
+
+	go func() {
+		done <- server.Serve(ctx, &acceptFuncListener{
+			mockListener: listener,
+			accept: func() (net.Conn, error) {
+				attempts++
+				switch attempts {
+				case 1, 2, 3:
+					return nil, acceptErr
+				case 4:
+					return conn, nil
+				default:
+					return listener.Accept()
+				}
+			},
+		})
+	}()
+
+	require.NoError(t, client.SetDeadline(time.Now().Add(2*time.Second)))
+	_, err := io.WriteString(client, reqPingBody+"\n")
+	require.NoError(t, err, "writing ping after temporary Accept errors")
+	reply, err := bufio.NewReader(client).ReadString('\n')
+	require.NoError(t, err, "reading ping reply after temporary Accept errors")
+	assert.JSONEq(t, pingReply, reply)
+
+	select {
+	case err := <-done:
+		t.Fatalf("Serve returned before cancellation: %v", err)
+	default:
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return after cancellation")
+	}
+}
+
+func TestServer_Serve_CancelAcceptBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		client, conn := net.Pipe()
+		require.NoError(t, client.Close())
+
+		defer conn.Close()
+
+		wantGaps := []time.Duration{
+			5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond,
+			80 * time.Millisecond, 160 * time.Millisecond, 320 * time.Millisecond, 640 * time.Millisecond,
+			time.Second, time.Second,
+			0,                    // Accept succeeds and the next call starts immediately.
+			5 * time.Millisecond, // The first retry after success starts at the minimum again.
+		}
+		acceptSuccessCall := slices.Index(wantGaps, 0) + 1
+		calls := make([]time.Time, 0, len(wantGaps)+1)
+		backingOff := make(chan struct{})
+		acceptErr := temporaryAcceptError()
+		listener := &acceptFuncListener{
+			mockListener: newMockListener("127.0.0.1:0"),
+			accept: func() (net.Conn, error) {
+				if len(calls) == cap(calls) {
+					return nil, net.ErrClosed
+				}
+
+				calls = append(calls, time.Now())
+
+				switch len(calls) {
+				case acceptSuccessCall:
+					return conn, nil
+				case cap(calls):
+					close(backingOff)
+				}
+
+				return nil, acceptErr
+			},
+		}
+		server := NewServer(NewFuncHandler(testHandler))
+		done := make(chan error, 1)
+
+		go func() { done <- server.Serve(ctx, listener) }()
+
+		select {
+		case <-backingOff:
+		case err := <-done:
+			t.Fatalf("Serve returned before the final backoff: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("Serve did not reach the final backoff")
+		}
+
+		// Keep the fake clock at the start of the final retry timer.
+		synctest.Wait()
+		require.Len(t, calls, len(wantGaps)+1)
+
+		for i, want := range wantGaps {
+			assert.Equal(t, want, calls[i+1].Sub(calls[i]), "gap between Accept calls %d and %d", i+1, i+2)
+		}
+
+		start := time.Now()
+
+		cancel()
+
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.ErrorIs(t, err, acceptErr)
+			assert.Zero(t, time.Since(start), "fake time elapsed after cancellation")
+		case <-time.After(2 * time.Second):
+			t.Fatal("Serve did not return after cancellation during Accept backoff")
+		}
+	})
+}
+
+func TestServer_Serve_ReturnsPermanentAcceptError(t *testing.T) {
+	check := func(t *testing.T, listener net.Listener, wantErr error) {
+		t.Helper()
+
+		server := NewServer(NewFuncHandler(testHandler))
+		done := make(chan error, 1)
+
+		go func() { done <- server.Serve(t.Context(), listener) }()
+
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, wantErr)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Serve did not return after a permanent Accept error")
+		}
+	}
+
+	t.Run("closed listener", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		require.NoError(t, listener.Close())
+
+		check(t, listener, net.ErrClosed)
+	})
+
+	t.Run("wrapped temporary error is not retried", func(t *testing.T) {
+		err := fmt.Errorf("wrapped: %w", context.DeadlineExceeded)
+		listener := newMockListener("127.0.0.1:0")
+		listener.SetAcceptError(err)
+
+		check(t, listener, err)
+	})
+}
+
 // mockBinder for testing Binder integration.
 //
 //nolint:containedctx //For testing
@@ -600,6 +782,96 @@ func TestServer_ServePacket(t *testing.T) {
 	require.Error(t, err, "ServePacket should return error from ReadFrom")
 	// The error from Run inside ServePacket gets wrapped
 	assert.ErrorContains(t, err, expectedErr.Error(), "ServePacket error should contain the ReadFrom error")
+}
+
+func TestServer_ServePacket_SizeLimit(t *testing.T) {
+	for _, network := range []string{"udp", "unixgram"} {
+		t.Run(network, func(t *testing.T) {
+			serverAddr, clientAddr := "127.0.0.1:0", "127.0.0.1:0"
+
+			if network == "unixgram" {
+				if runtime.GOOS == "windows" {
+					t.Skip("unixgram sockets are unsupported on Windows")
+				}
+
+				dir := t.TempDir()
+				serverAddr = filepath.Join(dir, "server")
+				clientAddr = filepath.Join(dir, "client")
+			}
+
+			conn, err := net.ListenPacket(network, serverAddr)
+			require.NoError(t, err)
+
+			defer conn.Close()
+
+			client, err := net.ListenPacket(network, clientAddr)
+			require.NoError(t, err)
+
+			defer client.Close()
+
+			var calls atomic.Int32
+
+			server := NewServer(NewFuncHandler(func(ctx context.Context, req *Request) (any, error) {
+				calls.Add(1)
+				return testHandler(ctx, req)
+			}))
+			server.PacketRoutines = 1
+			server.NewPacketDecoder = func(conn net.PacketConn) PacketDecoder {
+				decoder := NewPacketConnDecoder(conn)
+				decoder.SetLimit(int64(len(reqPingBody)))
+
+				return decoder
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+
+			go func() { done <- server.ServePacket(ctx, conn) }()
+
+			defer func() {
+				cancel()
+
+				select {
+				case err := <-done:
+					assert.ErrorIs(t, err, context.Canceled, "ServePacket after cancellation")
+				case <-time.After(2 * time.Second):
+					t.Error("ServePacket did not return after cancellation")
+				}
+			}()
+
+			require.NoError(t, client.SetDeadline(time.Now().Add(2*time.Second)))
+
+			send := func(request string) {
+				t.Helper()
+
+				_, err := client.WriteTo([]byte(request), conn.LocalAddr())
+				require.NoError(t, err, "sending %q", request)
+			}
+
+			receive := func() string {
+				t.Helper()
+
+				var reply [512]byte
+
+				n, _, err := client.ReadFrom(reply[:])
+				require.NoError(t, err, "reading reply on %s", network)
+
+				return string(reply[:n])
+			}
+
+			send(reqPingBody + "extra")
+
+			// Windows ReadFrom loses the sender address on WSAEMSGSIZE.
+			if runtime.GOOS != "windows" {
+				assert.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`,
+					receive(), "reply to oversized datagram")
+				assert.Zero(t, calls.Load(), "handler calls after oversized datagram")
+			}
+
+			send(reqPingBody)
+			assert.JSONEq(t, pingReply, receive(), "reply to datagram at the limit")
+			assert.EqualValues(t, 1, calls.Load(), "handler calls after datagram at the limit")
+		})
+	}
 }
 
 func TestServer_ServePacket_WithBinder(t *testing.T) {

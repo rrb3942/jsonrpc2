@@ -401,7 +401,9 @@ func (rp *RPCServer) exit(ctx context.Context, err error) error {
 //     JSON-RPC Parse Error response and returns [ErrParseError].
 //   - JSON type errors ([json.UnmarshalTypeError]): A JSON-RPC Invalid Request error
 //     response is sent. Run continues processing as the stream/packet state is likely recoverable.
-//   - [ErrJSONTooLarge]: A Message too large response is sent best-effort and Run returns.
+//   - [ErrJSONTooLarge]: A Message too large response is sent best-effort for streams and
+//     for packets with a known sender address.
+//     Run returns for stream decoders and continues with the next datagram for non-stream (packet) decoders.
 //   - For the default [PacketConnDecoder], other errors decoding a received datagram
 //     produce a JSON-RPC Parse Error response and Run continues with the next packet.
 //   - Other decoding errors: Run returns the error.
@@ -446,10 +448,19 @@ func (rp *RPCServer) Run(ctx context.Context) (err error) {
 		from, err = rp.decoder.DecodeFrom(sctx, &buf)
 		if err != nil {
 			if errors.Is(err, ErrJSONTooLarge) {
-				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrMessageTooLarge), from)
+				if stream || from != nil {
+					_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrMessageTooLarge), from)
+				}
+
 				rp.Callbacks.runOnDecodingError(sctx, buf, err)
 
-				return
+				if stream {
+					return
+				}
+
+				err = nil
+
+				continue
 			}
 
 			var syntaxError *json.SyntaxError

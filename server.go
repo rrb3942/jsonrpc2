@@ -270,14 +270,26 @@ func (s *Server) listenAndServeHTTP(ctx context.Context, uri *url.URL) error {
 	return httpServer.ListenAndServe()
 }
 
+const (
+	acceptRetryMin = 5 * time.Millisecond
+	acceptRetryMax = time.Second
+)
+
 // Serve accepts incoming connections from the provided [net.Listener] and serves
 // them using the Server's configured [Handler]. It blocks until the listener
-// returns an error (e.g., due to closing) or the provided context is cancelled.
+// returns a non-temporary error or the provided context is cancelled.
+// Serve retries an Accept error only when the error itself implements [net.Error]
+// and its Temporary method reports true, as in [http.Server.Serve].
+// Retries back off from 5 ms to 1 second.
+// Accept timeouts from a listener deadline are also temporary, so Serve keeps
+// retrying after the deadline expires.
 //
 // For each accepted connection, it spawns a new goroutine running an [*RPCServer]
 // instance configured with the Server's stream-based [NewDecoderFunc] and [NewEncoderFunc].
 // The connection's [net.Conn] is added to the request context via the [CtxNetConn] key.
 // If a [Binder] is configured on the Server, it is called for each new connection's RPCServer.
+// Serve does not limit concurrent connections. Callers who need a cap can wrap
+// the listener, for example with golang.org/x/net/netutil.LimitListener.
 //
 // The method ensures the listener is closed when the context is cancelled.
 // It waits for all connection-handling goroutines to complete before returning.
@@ -294,12 +306,33 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	// Register a function to close the listener when the context is cancelled.
 	context.AfterFunc(sctx, func() { _ = ln.Close() }) // Error ignored on close.
 
-	// Loop indefinitely, accepting new connections.
+	// Use the temporary Accept error backoff from net/http.Server.Serve.
+	var tempDelay time.Duration
+
 	for {
 		newConn, err := ln.Accept()
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Temporary() { //nolint:errorlint,staticcheck // SA1019: same retry classification as net/http.Server.Serve
+				if tempDelay == 0 {
+					tempDelay = acceptRetryMin
+				} else {
+					tempDelay *= 2
+					tempDelay = min(tempDelay, acceptRetryMax)
+				}
+
+				select {
+				case <-time.After(tempDelay):
+				case <-sctx.Done():
+					return errors.Join(err, sctx.Err())
+				}
+
+				continue
+			}
+
 			return errors.Join(err, sctx.Err())
 		}
+
+		tempDelay = 0
 
 		// Increment WaitGroup counter for the new connection goroutine.
 		wg.Add(1)
@@ -341,6 +374,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // using the [CtxFromAddr] key.
 //
 // If a [Binder] is configured on the Server, it is called for each spawned RPCServer instance.
+//
+// Restrict access to the socket path because replies share the socket and a
+// unixgram peer that does not read its replies can stall replies to other peers.
 //
 // The method ensures the PacketConn is closed when the context is cancelled.
 // It waits for all processing goroutines to complete before returning, aggregating
