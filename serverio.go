@@ -80,12 +80,16 @@ func (rp *RPCServer) streamNext(ctx context.Context) func() (message, error) {
 // If an idle deadline overwrites the immediate deadline set here, that check
 // sees the cancellation and skips the I/O.
 func (rp *RPCServer) interrupt() {
-	conn := any(rp.stream)
+	setTransportDeadline(rp.transport(), time.Now(), rp.closeStream)
+}
+
+// transport is nil for the one-shot server behind an HTTPHandler.
+func (rp *RPCServer) transport() any {
 	if rp.packet != nil {
-		conn = rp.packet
+		return rp.packet
 	}
 
-	setTransportDeadline(conn, time.Now(), rp.closeStream)
+	return rp.stream
 }
 
 func setTransportDeadline(conn any, deadline time.Time, fallback func() error) {
@@ -145,13 +149,9 @@ func (rp *RPCServer) writeResponse(ctx context.Context, value any, from net.Addr
 
 	rp.responseBuf = raw
 
-	if rp.packet == nil && rp.stream == nil {
+	transport := rp.transport()
+	if transport == nil {
 		return nil
-	}
-
-	var transport any = rp.stream
-	if rp.packet != nil {
-		transport = rp.packet
 	}
 
 	var timer *time.Timer

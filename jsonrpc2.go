@@ -19,17 +19,13 @@
 //     conversion, as well as transport errors and package sentinels.
 //   - Request validation: Envelope member names (jsonrpc, method, params, id) match case-sensitively and any other member is ignored.
 //     A duplicate envelope member or an empty method is Invalid Request. Malformed UTF-8 bytes and unpaired surrogate escapes are Parse Errors.
-//   - Message size: [Server.MaxMessageSize] and [RPCServer.MaxMessageSize] apply to stream and packet RPCServers, and [Server.MaxMessageSize]
-//     also sets [HTTPHandler.MaxBytes]. A nonpositive value disables the stream limit and selects [DefaultPacketBufferSize] for packets.
-//     On streams the limit counts whitespace before the value. Each packet routine allocates the effective datagram limit plus one byte,
-//     so a stream-sized limit is costly for packet servers. An oversized datagram is discarded, with a best-effort Message too large reply
-//     when the sender address is known. Larger limits accommodate IPv6 UDP and Unix datagrams.
-//   - Idle timeout: [Server.IdleTimeout] and [RPCServer.IdleTimeout] apply per message. A positive timeout sets one stream read deadline
-//     per message (installed on the message's first underlying read) and one write deadline per response. If the stream lacks the
-//     applicable deadline method, the server closes it when it can be closed. Packet routines set deadlines on their shared socket.
+//   - Message size: [RPCServer.MaxMessageSize] limits each stream message and datagram, and [Server.MaxMessageSize] also sets
+//     [HTTPHandler.MaxBytes]. On streams the limit counts whitespace before the value, and each packet routine allocates the
+//     datagram limit plus one byte.
+//   - Idle timeout: [RPCServer.IdleTimeout] bounds reading each stream or packet message and writing each response.
 //   - Framing: HTTP adds no framing newline. The stream writer appends a newline after each payload and keeps any whitespace raw JSON carries,
 //     for server responses and client requests. A receiver with a stream size limit counts that separator toward its next message.
-//     Raw JSON is written verbatim, whereas the pre-v0.2.0 default encoder compacted raw payloads.
+//     Raw JSON is written verbatim.
 //   - Requirements: Go 1.27.
 //   - HTTP client: [DialTransport] reads HTTP response bodies without a size limit, as net/http's client does.
 //   - Middleware/Hooks: Use [Binder] for server lifecycle management and [Callbacks] for event handling (errors, panics).

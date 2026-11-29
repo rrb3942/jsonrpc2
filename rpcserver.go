@@ -257,10 +257,9 @@ func (rp *RPCServer) exit(ctx context.Context, err error) error {
 // fatal stream error. Malformed input handling varies by transport: a stream
 // syntax error gets a Parse Error reply and then serving stops (a frame cut short
 // by EOF gets no reply), while a packet server's Parse Error and Message too large
-// replies are best effort, skipped without a sender address, and serving continues. On server-initiated shutdown, WaitOnClose defers
-// cancelling handlers until active handlers return; otherwise Run cancels them
-// before waiting. Cancelling the parent context propagates to handlers immediately.
-// Run calls [Callbacks.OnExit] after cleanup.
+// replies are best effort, skipped without a sender address, and serving continues.
+// WaitOnClose decides when shutdown cancels handlers. Run calls [Callbacks.OnExit]
+// after cleanup.
 func (rp *RPCServer) Run(ctx context.Context) error {
 	return rp.run(ctx, nil)
 }

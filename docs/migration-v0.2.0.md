@@ -1,6 +1,6 @@
 # Migrating to v0.2.0
 
-v0.2.0 removes pluggable JSON and the custom encoder and decoder seams. The built-in codecs use the standard library's `encoding/json/v2` and `encoding/json/jsontext` for typed values and parsing, The server owns stream, datagram and HTTP handling. The client uses its stream codec for network connections, including connected datagram sockets, and a separate HTTP transport. The public API still uses encoding/json's `RawMessage` and `Number`. Other exported identifiers keep their names and signatures. Error message text of the HTTP sentinels changed (prefix `jsonrpc2/http:`).
+v0.2.0 removes pluggable JSON and the custom encoder and decoder seams. The built-in codecs use the standard library's `encoding/json/v2` and `encoding/json/jsontext` for typed values and parsing. The server owns stream, datagram and HTTP handling. The client uses its stream codec for network connections, including connected datagram sockets, and a separate HTTP transport. The public API still uses encoding/json's `RawMessage` and `Number`. Other exported identifiers keep their names and signatures. Error message text of the HTTP sentinels changed (prefix `jsonrpc2/http:`).
 
 ## API changes
 
@@ -60,16 +60,15 @@ v0.2.0 removes pluggable JSON and the custom encoder and decoder seams. The buil
 - HTTP has a single body budget (`MaxBytes`). HTTP adds no framing newline.
 - The stream `MaxMessageSize` counts whitespace before the value.
 - Stream frames, both server responses and client requests, always end in `\n`: the stream writer appends it after the payload and keeps any whitespace that raw JSON carries. v0.1.x's default encoder already ended frames with a newline. The JSON-RPC 2.0 specification defines no framing, and under RFC 8259 a `\n` between values is only whitespace. A receiver with a stream size limit counts that separator toward its next message.
-- v0.1.x's default encoder compacted raw payloads. v0.2.0 writes raw JSON verbatim.
 - `Server.MaxMessageSize` applies to stream and packet servers as given. Each packet routine allocates the effective datagram limit (`DefaultPacketBufferSize` if the limit is nonpositive) plus one byte, so a large shared limit means a large buffer per routine. Set a smaller limit for packets, for example in a `Binder`.
 - Params kept from a single-message request alias the message buffer (capped), instead of being an exact copy.
-- Non-nil server raw results (`RawResponse`, `json.RawMessage`) are written verbatim, with no validation or compaction; nil is written as `null`.
+- Non-nil server raw results (`RawResponse`, `json.RawMessage`) are written verbatim, with no validation or compaction, where v0.1.x's default encoder compacted them; nil is written as `null`.
 
 ### JSON
 
-The built-in codecs use `encoding/json/v2` and `jsontext` for typed values and parsing, for handlers and clients. Case-sensitive matching is the default, since v2 honors a `case:ignore` tag. The public API still uses encoding/json's `RawMessage` and `Number`.
+These changes apply to handlers and clients.
 
-- `Params.Unmarshal` and `Result.Unmarshal` match member names case-sensitively by default.
+- `Params.Unmarshal` and `Result.Unmarshal` match member names case-sensitively by default; v2 honors a `case:ignore` tag.
 - A nil slice or map encodes as `[]`/`{}`, and a nil `[]byte` as `""`.
 - `omitempty` no longer omits 0 or false; use `omitzero`.
 - A `string` tag on a string or bool field is an error.

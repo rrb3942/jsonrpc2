@@ -19,7 +19,7 @@ This library facilitates communication between clients and servers using JSON-RP
     *   A duplicate envelope member is `-32600 Invalid Request`, as is an empty `method`.
     *   Malformed UTF-8 bytes and unpaired surrogate escapes are `-32700 Parse Error`s.
 *   **JSON**: The built-in codecs use `encoding/json/v2` and `jsontext` for typed values and parsing, and JSON handling is not pluggable. Case-sensitive matching is the default, since v2 honors a `case:ignore` tag. The public API still uses encoding/json's `RawMessage` and `Number`. Errors include `*jsontext.SyntacticError` and `*json.SemanticError` for parsing and conversion, as well as transport errors and package sentinels.
-*   **Framing**: HTTP adds no framing newline. The stream writer appends `\n` after each payload, for server responses and client requests, and keeps any whitespace that raw JSON carries. A receiver with a stream size limit counts that separator toward its next message. Raw JSON is written verbatim, whereas the pre-v0.2.0 default encoder compacted raw payloads.
+*   **Framing**: HTTP adds no framing newline. The stream writer appends `\n` after each payload, for server responses and client requests, and keeps any whitespace that raw JSON carries. A receiver with a stream size limit counts that separator toward its next message. Raw JSON is written verbatim.
 *   **Requirements**: Go 1.27.
 *   **Extensible**: Easily integrate custom logic:
     *   **Middleware/Hooks**: Use `Binder` for server lifecycle management and `Callbacks` for event handling (errors, panics).
@@ -31,7 +31,7 @@ This library facilitates communication between clients and servers using JSON-RP
 
 ## Basic Usage
 
-See the [Go package documentation](https://pkg.go.dev/github.com/rrb3942/jsonrpc2) for detailed API information.
+See the [Go package documentation](https://pkg.go.dev/github.com/rrb3942/jsonrpc2) for detailed API information. To upgrade from v0.1.x, see the [v0.2.0 migration guide](docs/migration-v0.2.0.md).
 
 ### Server (TCP Example)
 
@@ -140,7 +140,7 @@ func main() {
 
 ## Idle timeout
 
-`Server.IdleTimeout` and `RPCServer.IdleTimeout` apply per message. A positive timeout sets one stream read deadline per message (installed on the message's first underlying read) and one write deadline per response. If the stream lacks the applicable deadline method, the server closes it when it can be closed. Packet routines set deadlines on their shared socket. A nonpositive value disables the timeout.
+`Server.IdleTimeout` and `RPCServer.IdleTimeout` bound reading each stream or packet message and writing each response; a nonpositive value disables the timeout. See [`RPCServer`](https://pkg.go.dev/github.com/rrb3942/jsonrpc2#RPCServer) for how the deadlines are set.
 
 ## Client notes
 

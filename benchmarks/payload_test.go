@@ -14,10 +14,11 @@ const (
 )
 
 var (
-	cdrRequest                   = request("cdr", cdrParams, 1)
-	lrnRequest                   = request("lrn", lrnParams, 1)
-	httpCDRMax, httpCDRBatch     = largestBatch("cdr", cdrParams, 1_000_000)
-	packetCDRMax, packetCDRBatch = largestBatch("cdr", cdrParams, jrpc.DefaultPacketBufferSize)
+	cdrRequest     = request("cdr", cdrParams, 1)
+	lrnRequest     = request("lrn", lrnParams, 1)
+	httpCDRMax     = largestBatch("cdr", cdrParams, 1_000_000)
+	packetCDRMax   = largestBatch("cdr", cdrParams, jrpc.DefaultPacketBufferSize)
+	packetCDRBatch = batch("cdr", cdrParams, packetCDRMax)
 )
 
 func request(method string, params json.RawMessage, id int) []byte {
@@ -35,12 +36,13 @@ func batch(method string, params json.RawMessage, n int) []byte {
 	return append(body, ']')
 }
 
-func largestBatch(method string, params json.RawMessage, limit int) (int, []byte) {
+// largestBatch returns the most requests a batch can hold in under limit bytes.
+func largestBatch(method string, params json.RawMessage, limit int) int {
 	size := 1 // Opening bracket. Each request also needs a comma or closing bracket.
 	for n := 1; ; n++ {
 		size += len(request(method, params, n)) + 1
 		if size >= limit {
-			return n - 1, batch(method, params, n-1)
+			return n - 1
 		}
 	}
 }

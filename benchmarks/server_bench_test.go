@@ -50,13 +50,11 @@ func BenchmarkHTTPBatch(b *testing.B) {
 			} {
 				b.Run("shape="+shape.method, func(b *testing.B) {
 					for _, n := range shape.sizes {
+						name := strconv.Itoa(n)
 						if shape.method == "cdr" && n == httpCDRMax {
-							b.Run("n=max", func(b *testing.B) {
-								benchmarkHTTP(b, httpCDRBatch, n, kind, newHandler())
-							})
-							continue
+							name = "max"
 						}
-						b.Run("n="+strconv.Itoa(n), func(b *testing.B) {
+						b.Run("n="+name, func(b *testing.B) {
 							benchmarkHTTP(b, batch(shape.method, shape.params, n), n, kind, newHandler())
 						})
 					}

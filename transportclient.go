@@ -258,7 +258,6 @@ func (c *TransportClient) CallRawWithTimeout(ctx context.Context, timeout time.D
 //
 // An oversized notification may cause the next call on a reused network connection
 // to receive the server’s message-too-large error; use Call when exact attribution matters.
-// HTTP notifications complete the HTTP exchange and discard the RPC reply.
 func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 	if _, err := c.call(ctx, n, true, false, 0); err != nil {
 		return err
@@ -282,7 +281,6 @@ func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 //
 // An oversized notification may cause the next call on a reused network connection
 // to receive the server’s message-too-large error; use Call when exact attribution matters.
-// HTTP notifications complete the HTTP exchange and discard the RPC reply.
 func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification]) error {
 	if _, err := c.call(ctx, n, true, false, 0); err != nil {
 		return err
@@ -293,8 +291,8 @@ func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification
 
 // NotifyRaw sends a pre-encoded JSON-RPC notification ([RawNotification]).
 // It sends the raw JSON bytes to the server, returning after writing on a stream
-// or after the HTTP exchange completes. The bytes are preserved inside the
-// transport framing and a nil payload is sent as null.
+// or after the HTTP exchange completes, which discards the RPC reply. The bytes
+// are preserved inside the transport framing and a nil payload is sent as null.
 //
 // Example:
 //
@@ -305,7 +303,6 @@ func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification
 //
 // An oversized notification may cause the next call on a reused network connection
 // to receive the server’s message-too-large error; use Call when exact attribution matters.
-// HTTP notifications complete the HTTP exchange and discard the RPC reply.
 func (c *TransportClient) NotifyRaw(ctx context.Context, n RawNotification) error {
 	if _, err := c.call(ctx, json.RawMessage(n), true, false, 0); err != nil {
 		return err
