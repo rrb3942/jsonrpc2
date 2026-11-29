@@ -455,7 +455,7 @@ func TestPacketConnDecoder_DecodeFrom_ReadError(t *testing.T) {
 	assert.ErrorIs(t, err, expectedErr)
 }
 
-func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
+func TestPacketConnDecoder_DecodeFrom_Limit(t *testing.T) {
 	t.Parallel()
 
 	conn := newMockPacketConn()
@@ -463,30 +463,29 @@ func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
 
 	decoder := NewPacketConnDecoder(conn)
 
-	// Default buffer size is DefaultPacketBufferSize (65507)
-	// Let's send data smaller than that
-	jsonData := `{"data": "fits within default buffer"}`
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	jsonData := `{"data": "fits within default limit"}`
 	conn.SendData([]byte(jsonData))
 
 	var result map[string]string
 
-	addr, err := decoder.DecodeFrom(t.Context(), &result)
+	addr, err := decoder.DecodeFrom(ctx, &result)
 	require.NoError(t, err)
 	assert.Equal(t, conn.remoteAddr, addr)
-	assert.Equal(t, "fits within default buffer", result["data"])
+	assert.Equal(t, "fits within default limit", result["data"])
 
-	// Test with a custom (smaller) buffer size via SetLimit (although PacketConnDecoder doesn't use it directly for buffer allocation size)
-	// Instead, let's test the readSize logic inside DecodeFrom
 	customLimit := int64(10)
-	decoder.SetLimit(customLimit) // This sets i.n
+	decoder.SetLimit(customLimit)
 
 	smallJSONData := `{"a":1}` // Fits in 10 bytes
 	conn.SendData([]byte(smallJSONData))
 
 	var smallResult map[string]int
 
-	addr, err = decoder.DecodeFrom(t.Context(), &smallResult)
-	require.NoError(t, err, "Should decode successfully as read buffer uses the limit")
+	addr, err = decoder.DecodeFrom(ctx, &smallResult)
+	require.NoError(t, err, "DecodeFrom(%q) with limit %d", smallJSONData, customLimit)
 	assert.Equal(t, conn.remoteAddr, addr)
 	assert.Equal(t, 1, smallResult["a"])
 
@@ -496,17 +495,9 @@ func TestPacketConnDecoder_DecodeFrom_BufferLimit(t *testing.T) {
 
 	var largeResult map[string]string
 
-	addr, err = decoder.DecodeFrom(t.Context(), &largeResult)
-	// ReadFrom reads into a buffer of size `readSize` (which is `i.n` if set > 0).
-	// If the actual packet is larger, ReadFrom might truncate or error depending on the OS/impl.
-	// Our mock simply copies up to the buffer size. The json.Unmarshal will likely fail.
-	require.Error(t, err, "Expected error decoding truncated JSON")
-	assert.Equal(t, conn.remoteAddr, addr) // Address is received before unmarshal error
-
-	var syntaxError *json.SyntaxError
-
-	ok := errors.As(err, &syntaxError)
-	assert.True(t, ok, "Expected a json.SyntaxError due to truncation")
+	addr, err = decoder.DecodeFrom(ctx, &largeResult)
+	assert.ErrorIs(t, err, ErrJSONTooLarge, "DecodeFrom(%q) with limit %d", largeJSONData, customLimit)
+	assert.Equal(t, conn.remoteAddr, addr)
 }
 
 type fakeCodecError struct{}
@@ -529,6 +520,27 @@ func (c *finitePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 func (c *finitePacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	c.writeAddrs = append(c.writeAddrs, addr)
 	return c.mockPacketConn.WriteTo(p, addr)
+}
+
+func TestRPCServer_Run_OversizedDatagramWithoutSender(t *testing.T) {
+	conn := &finitePacketConn{mockPacketConn: newMockPacketConn()}
+	conn.remoteAddr = nil
+	conn.SendData([]byte(reqPingBody + "extra"))
+
+	decoder := NewPacketConnDecoder(conn)
+	decoder.SetLimit(int64(len(reqPingBody)))
+	server := NewPacketServer(decoder, NewPacketEncoder(conn), NewFuncHandler(testHandler))
+
+	var callbackErrors []error
+
+	server.Callbacks.OnDecodingError = func(_ context.Context, _ json.RawMessage, err error) {
+		callbackErrors = append(callbackErrors, err)
+	}
+
+	assert.ErrorIs(t, runPacketServerWithTimeout(t, server), io.EOF, "Run continues to the next read")
+	assert.Empty(t, conn.writeAddrs, "reply destinations when the sender address is unavailable")
+	require.Len(t, callbackErrors, 1, "OnDecodingError calls")
+	assert.ErrorIs(t, callbackErrors[0], ErrJSONTooLarge, "OnDecodingError error")
 }
 
 func TestRPCServer_Run_MalformedDatagramWithCustomCodec(t *testing.T) {

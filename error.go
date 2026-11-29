@@ -18,7 +18,8 @@ var (
 	// data exceeds socket buffers, the client write may reset before reading the reply;
 	// clients must still treat a plain connection error as a transport failure. An
 	// oversized notification may leave this response for the next call on the
-	// connection; use Call when exact attribution matters.
+	// connection; use Call when exact attribution matters. Packet servers send
+	// this error best-effort and continue serving.
 	ErrMessageTooLarge = NewError(-32001, "Message too large")
 )
 

@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// DefaultPacketBufferSize specifies the default read buffer size (65507 bytes)
-// used by [PacketConnDecoder.DecodeFrom] if no explicit limit is set via
-// [PacketConnDecoder.SetLimit]. This size is chosen to accommodate the
-// theoretical maximum UDP datagram size, although practical limits may be lower.
+// DefaultPacketBufferSize is the default datagram size limit in bytes.
+// 65507 is the largest UDP payload over IPv4. IPv6 UDP payloads can reach
+// 65527 bytes, and Unix datagrams can be larger. Datagrams longer than the
+// configured limit are rejected with [ErrJSONTooLarge].
 const DefaultPacketBufferSize = 65507
 
 // PacketDecoder defines the interface for decoding JSON-RPC messages from packet-based
@@ -62,15 +62,13 @@ func NewPacketConnDecoder(conn net.PacketConn) *PacketConnDecoder {
 }
 
 // SetLimit configures the maximum allowed size (in bytes) for an incoming datagram.
-// If a datagram larger than n bytes is received, [PacketConnDecoder.DecodeFrom]
-// might truncate it or return an error depending on the underlying OS behavior,
-// but this decoder primarily uses it to size its internal read buffer.
+// [PacketConnDecoder.DecodeFrom] rejects datagrams larger than n bytes with [ErrJSONTooLarge].
 // If n is 0 or less, [DefaultPacketBufferSize] is used.
 //
 // Example:
 //
 //	dec := NewPacketConnDecoder(conn)
-//	dec.SetLimit(1500) // Limit buffer to typical Ethernet MTU
+//	dec.SetLimit(1500) // Reject datagrams larger than a typical Ethernet MTU
 func (i *PacketConnDecoder) SetLimit(n int64) {
 	i.n = n
 }
@@ -97,8 +95,9 @@ func (e malformedDatagramError) Unwrap() error { return e.err }
 
 // DecodeFrom reads a single datagram from the underlying [net.PacketConn],
 // decodes the JSON payload into v, and returns the sender's address.
-// It respects the configured read limit ([PacketConnDecoder.SetLimit]) for buffer sizing
-// and the idle timeout ([PacketConnDecoder.SetIdleTimeout]) using read deadlines.
+// It returns [ErrJSONTooLarge] if the datagram exceeds the configured limit
+// ([PacketConnDecoder.SetLimit]), with the sender's address if available.
+// It enforces the idle timeout ([PacketConnDecoder.SetIdleTimeout]) using read deadlines.
 // The provided context can also be used for cancellation.
 // Errors from decoding a received datagram wrap the codec's error.
 func (i *PacketConnDecoder) DecodeFrom(ctx context.Context, v any) (net.Addr, error) {
@@ -120,13 +119,15 @@ func (i *PacketConnDecoder) DecodeFrom(ctx context.Context, v any) (net.Addr, er
 		return nil, err
 	}
 
-	readSize := i.n
+	limit := i.n
 
-	if i.n <= 0 {
-		readSize = DefaultPacketBufferSize
+	if limit <= 0 {
+		limit = DefaultPacketBufferSize
 	}
 
-	buf := make([]byte, readSize)
+	// Like net/http's maxBytesReader, read one byte past the limit to distinguish
+	// reaching it from exceeding it.
+	buf := make([]byte, limit+1)
 
 	var wg sync.WaitGroup
 
@@ -146,7 +147,15 @@ func (i *PacketConnDecoder) DecodeFrom(ctx context.Context, v any) (net.Addr, er
 	}
 
 	if err != nil {
+		if isMsgSizeError(err) {
+			return addr, ErrJSONTooLarge
+		}
+
 		return addr, err
+	}
+
+	if int64(read) > limit {
+		return addr, ErrJSONTooLarge
 	}
 
 	if err := i.Unmarshal(buf[:read], v); err != nil {
