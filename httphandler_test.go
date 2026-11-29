@@ -974,8 +974,9 @@ func TestHTTPHandler_ServeHTTP_EmptyDecode(t *testing.T) {
 		{name: "bracket", body: "]"},
 		{name: "brace", body: "}"},
 		{name: "after request", body: reqPingBody + "]"},
-		// jsoniter returns no value then EOF for null. This case guards the
-		// first-value check because the second decode rejects the other cases.
+		// The fake ignores the body and returns nil without a value, then io.EOF,
+		// as jsoniter does for null. Only this case exercises the first-value
+		// check because the second decode already rejects the cases above.
 		{
 			name: "empty then EOF",
 			body: "null",

@@ -53,6 +53,7 @@ type Callbacks struct {
 	// validation, or it can be incomplete or nil when decoding fails.
 	// The `err` parameter provides details about the decoding failure (e.g.,
 	// JSON syntax error, invalid structure).
+	// Errors such as packet decode failures may be wrapped, so use [errors.As] or [errors.Is] to match them.
 	OnDecodingError func(ctx context.Context, raw json.RawMessage, err error)
 
 	// OnEncodingError is called when the server fails to encode a response object

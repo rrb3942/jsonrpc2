@@ -191,19 +191,12 @@ func (d *emptyThenPingPacketDecoder) Unmarshal(data []byte, v any) error {
 	return json.Unmarshal(data, v)
 }
 
-type recordingPacketEncoder struct {
-	output bytes.Buffer
-}
-
-func (e *recordingPacketEncoder) EncodeTo(_ context.Context, v any, _ net.Addr) error {
-	return json.NewEncoder(&e.output).Encode(v)
-}
-
 func TestRPCServer_Run_EmptyPacketDecode(t *testing.T) {
-	encoder := new(recordingPacketEncoder)
-	server := NewPacketServer(new(emptyThenPingPacketDecoder), encoder, NewFuncHandler(testHandler))
+	conn := newMockPacketConn()
+	server := NewPacketServer(new(emptyThenPingPacketDecoder), NewPacketConnEncoder(conn), NewFuncHandler(testHandler))
 	server.NoRoutines = true
 
 	assert.ErrorIs(t, server.Run(t.Context()), io.EOF, "Run after empty packet and ping")
-	assert.JSONEq(t, pingReply, encoder.output.String(), "response to ping after empty packet")
+	require.Len(t, conn.writeChan, 1, "datagram replies")
+	assert.JSONEq(t, pingReply, string(<-conn.writeChan), "response to ping after empty packet")
 }
