@@ -64,22 +64,25 @@ func (rp *RPCServer) interrupt() {
 		conn = rp.packet
 	}
 
+	setTransportDeadline(conn, time.Now(), rp.closeStream)
+}
+
+func setTransportDeadline(conn any, deadline time.Time, fallback func() error) {
 	read, readDeadline := conn.(interface{ SetReadDeadline(time.Time) error })
 	write, writeDeadline := conn.(interface{ SetWriteDeadline(time.Time) error })
 
-	if (!readDeadline || !writeDeadline) && rp.closeStream != nil {
-		_ = rp.Close()
+	if (!readDeadline || !writeDeadline) && fallback != nil {
+		_ = fallback()
 
 		return
 	}
 
-	now := time.Now()
 	if readDeadline {
-		_ = read.SetReadDeadline(now)
+		_ = read.SetReadDeadline(deadline)
 	}
 
 	if writeDeadline {
-		_ = write.SetWriteDeadline(now)
+		_ = write.SetWriteDeadline(deadline)
 	}
 }
 

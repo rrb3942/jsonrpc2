@@ -3,6 +3,7 @@ package jsonrpc2
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -167,12 +168,12 @@ func TestMakeParamsFromAny(t *testing.T) {
 		{
 			name:      "function (marshal error)",
 			input:     func() {},
-			expectErr: &json.UnsupportedTypeError{}, // Expecting marshal error
+			expectErr: &jsonv2.SemanticError{}, // Expecting marshal error
 		},
 		{
 			name:      "channel (marshal error)",
 			input:     make(chan int),
-			expectErr: &json.UnsupportedTypeError{}, // Expecting marshal error
+			expectErr: &jsonv2.SemanticError{}, // Expecting marshal error
 		},
 	}
 

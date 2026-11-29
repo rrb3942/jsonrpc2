@@ -3,6 +3,7 @@ package jsonrpc2
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"testing"
 	"time"
@@ -143,7 +144,7 @@ func TestBatchBuilder_Add_Error(t *testing.T) {
 		builder, _, _ := setupTestBuilder[*Notification](t, 1)
 		err := builder.Add("method", func() {}) // Cannot marshal function
 		require.Error(t, err)
-		assert.IsType(t, &json.UnsupportedTypeError{}, errors.Unwrap(err)) // Check underlying marshal error
+		assert.IsType(t, &jsonv2.SemanticError{}, errors.Unwrap(err)) // Check underlying marshal error
 		assert.Len(t, builder.Batch, 0, "Batch should be empty after error")
 	})
 }

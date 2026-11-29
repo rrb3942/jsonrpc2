@@ -3,100 +3,149 @@ package jsonrpc2
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"sync"
 	"time"
 )
 
-// TransportClient provides methods for making JSON-RPC 2.0 calls to a remote server
-// over a single underlying connection or stream.
-//
-// Most users will want to use [Client] instead.
-//
-// A TransportClient instance manages encoding requests and decoding responses.
-// It is goroutine-safe, meaning multiple goroutines can make calls concurrently
-// using the same TransportClient instance. However, all calls are serialized over the
-// single underlying transport managed by the associated [Encoder] and [Decoder].
-// For concurrent connections, consider using a [TransportClientPool].
-//
-// Use [DialTransport], [NewTransportClient], or [NewTransportClientIO] to create instances.
+// TransportClient makes serialized JSON-RPC calls over a stream or HTTP.
+// Use [NewTransportClientIO] or [DialTransport] to create one.
+// Until Close, a stream write error or an unrecoverable read error is returned by later calls.
 type TransportClient struct {
-	e  Encoder
-	d  Decoder
-	mu sync.Mutex // Protects concurrent access to Encode/Decode operations on the shared stream.
+	stream      io.ReadWriter
+	decoder     *jsontext.Decoder
+	http        *httpTransport
+	closeStream func() error
+	streamErr   error
+	requestBuf  []byte
+	mu          sync.Mutex
+	closed      bool
 }
 
-// NewTransportClient creates a new [TransportClient] that uses the provided [Encoder] and [Decoder]
-// for communication. This allows using custom encoding/decoding logic or transports.
-func NewTransportClient(e Encoder, d Decoder) *TransportClient {
-	return &TransportClient{e: e, d: d}
-}
-
-// NewTransportClientIO creates a new [TransportClient] that communicates over the given [io.ReadWriter].
-// It wraps the `rw` with the default [NewEncoder] and [NewDecoder] implementations.
-// This is a convenient way to create a client for standard network connections ([net.Conn])
-// or other stream-based transports.
+// NewTransportClientIO creates a JSON-RPC client over an established stream.
 func NewTransportClientIO(rw io.ReadWriter) *TransportClient {
-	return &TransportClient{e: NewEncoder(rw), d: NewDecoder(rw)}
+	decoder := new(jsontext.Decoder)
+	resetJSONDecoder(decoder, rw)
+
+	client := &TransportClient{stream: rw, decoder: decoder}
+	if closer, ok := rw.(io.Closer); ok {
+		client.closeStream = sync.OnceValue(closer.Close)
+	}
+
+	return client
 }
 
-// Close attempts to close the underlying [Encoder] and [Decoder] if they implement
-// the [io.Closer] interface. It ensures that closing happens safely even if called
-// concurrently with other operations.
-//
-// It is safe to call Close multiple times; subsequent calls after the first
-// will have no effect.
-//
-// After Close is called, the TransportClient should no longer be used for making calls,
-// as the underlying transport will likely be closed. Errors from closing both
-// the encoder and decoder (if applicable) are joined using [errors.Join].
+// Close releases the underlying connection or idle HTTP connections.
 func (c *TransportClient) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	var err error
-
-	if c, ok := c.e.(io.Closer); ok {
-		err = c.Close()
+	if c.closed {
+		return nil
 	}
 
-	if c, ok := c.d.(io.Closer); ok {
-		return errors.Join(err, c.Close())
+	c.closed = true
+	if c.http != nil {
+		c.http.client.CloseIdleConnections()
+		return nil
 	}
 
-	return err
+	if c.closeStream != nil {
+		return c.closeStream()
+	}
+
+	return nil
 }
 
-// call is the internal method handling the core logic of sending a request/notification
-// and potentially reading a response. It acquires the client's mutex to ensure
-// serialized access to the underlying encoder/decoder.
-func (c *TransportClient) call(ctx context.Context, rpc any, isNotify bool) (json.RawMessage, error) {
+func (c *TransportClient) call(ctx context.Context, rpc any, isNotify, batch bool, capacity int) (Batch[*Response], error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Check context cancellation *before* encoding.
+	if c.streamErr != nil && !c.closed {
+		return nil, c.streamErr
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	// Encode and send the request/notification.
-	if err := c.e.Encode(ctx, rpc); err != nil {
+	if c.closed {
+		return nil, io.EOF
+	}
+
+	if c.http != nil {
+		// A RoundTripper may retain the body until it closes it asynchronously.
+		raw, err := appendRequest(nil, rpc)
+		if err != nil {
+			return nil, err
+		}
+
+		return c.http.roundTrip(ctx, raw, isNotify, batch, capacity)
+	}
+
+	return c.callStream(ctx, rpc, isNotify, batch, capacity)
+}
+
+func (c *TransportClient) callStream(ctx context.Context, rpc any, isNotify, batch bool, capacity int) (_ Batch[*Response], err error) {
+	raw, err := appendRequest(c.requestBuf[:0], rpc)
+	if err != nil {
 		return nil, err
 	}
 
-	// If it's a notification, we don't expect or wait for a response.
-	if isNotify {
-		return nil, nil
+	raw = append(raw, '\n')
+	c.requestBuf = raw
+
+	if ctx.Done() != nil {
+		finished := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			setTransportDeadline(c.stream, time.Now(), c.closeStream)
+			close(finished)
+		})
+
+		defer func() {
+			if !stop() {
+				// Wait so the cancellation callback cannot set another deadline after we clear it.
+				<-finished
+				setTransportDeadline(c.stream, time.Time{}, nil)
+			}
+
+			if err != nil && ctx.Err() != nil {
+				err = errors.Join(err, ctx.Err())
+			}
+		}()
 	}
 
-	// Decode the response.
-	var resp json.RawMessage
-	if err := c.d.Decode(ctx, &resp); err != nil {
+	recovered := false
+	// Save the original error before the earlier defer joins the call's context error.
+	defer func() {
+		if err != nil && !recovered {
+			c.streamErr = err
+		}
+	}()
+
+	if _, writeErr := c.stream.Write(c.requestBuf); writeErr != nil || isNotify {
+		return nil, writeErr
+	}
+
+	replies, err := readResponses(c.decoder, batch, capacity)
+	if err != nil {
+		recovered, err = finishResponseFrame(c.decoder, err)
+
 		return nil, err
 	}
 
-	return resp, nil
+	return replies, nil
+}
+
+func (c *TransportClient) callSingle(ctx context.Context, r any) (*Response, error) {
+	replies, err := c.call(ctx, r, false, false, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	return replies[0], nil
 }
 
 // Call sends a JSON-RPC request and waits for its response.
@@ -121,18 +170,7 @@ func (c *TransportClient) call(ctx context.Context, rpc any, isNotify bool) (jso
 //	}
 //	fmt.Println("Result:", result) // Output: Result: 5
 func (c *TransportClient) Call(ctx context.Context, r *Request) (*Response, error) {
-	rawResp, err := c.call(ctx, r, false) // false indicates it's not a notification
-	if err != nil {
-		return nil, err
-	}
-
-	var resp Response
-
-	if err := c.d.Unmarshal(rawResp, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
+	return c.callSingle(ctx, r)
 }
 
 // CallBatch sends a batch of requests ([Batch[*Request]]) and waits for the batch response.
@@ -160,29 +198,7 @@ func (c *TransportClient) Call(ctx context.Context, r *Request) (*Response, erro
 //	    return true
 //	})
 func (c *TransportClient) CallBatch(ctx context.Context, r Batch[*Request]) (Batch[*Response], error) {
-	rawResp, err := c.call(ctx, r, false) // false indicates it's not a notification batch
-	if err != nil {
-		return nil, err
-	}
-
-	resp := NewBatch[*Response](len(r))
-
-	switch HintType(rawResp) {
-	case TypeObject:
-		var sresp *Response
-		if err := c.d.Unmarshal(rawResp, &sresp); err != nil {
-			return nil, err
-		}
-
-		resp.Add(sresp)
-	default:
-		// Array or bust
-		if err := c.d.Unmarshal(rawResp, &resp); err != nil {
-			return nil, err
-		}
-	}
-
-	return resp, nil
+	return c.call(ctx, r, false, true, len(r))
 }
 
 // CallRaw sends a pre-encoded JSON-RPC request ([RawRequest]) and waits for its response.
@@ -196,19 +212,7 @@ func (c *TransportClient) CallBatch(ctx context.Context, r Batch[*Request]) (Bat
 //	resp, err := client.CallRaw(context.Background(), rawReq)
 //	// ... process response as in Call example ...
 func (c *TransportClient) CallRaw(ctx context.Context, r RawRequest) (*Response, error) {
-	// Note: We pass json.RawMessage(r) to call because RawRequest is just an alias.
-	rawResp, err := c.call(ctx, json.RawMessage(r), false) // false indicates it's not a notification
-	if err != nil {
-		return nil, err
-	}
-
-	var resp Response
-
-	if err := c.d.Unmarshal(rawResp, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
+	return c.callSingle(ctx, json.RawMessage(r))
 }
 
 // CallWithTimeout is a convenience method that calls [TransportClient.Call] with a derived context
@@ -256,7 +260,7 @@ func (c *TransportClient) CallRawWithTimeout(ctx context.Context, timeout time.D
 // An oversized notification may cause the next call on this connection to receive
 // the server’s message-too-large error; use Call when exact attribution matters.
 func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
-	if _, err := c.call(ctx, n, true); err != nil {
+	if _, err := c.call(ctx, n, true, false, 0); err != nil {
 		return err
 	}
 
@@ -279,7 +283,7 @@ func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 // An oversized notification may cause the next call on this connection to receive
 // the server’s message-too-large error; use Call when exact attribution matters.
 func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification]) error {
-	if _, err := c.call(ctx, n, true); err != nil {
+	if _, err := c.call(ctx, n, true, false, 0); err != nil {
 		return err
 	}
 
@@ -299,7 +303,7 @@ func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification
 // An oversized notification may cause the next call on this connection to receive
 // the server’s message-too-large error; use Call when exact attribution matters.
 func (c *TransportClient) NotifyRaw(ctx context.Context, n RawNotification) error {
-	if _, err := c.call(ctx, json.RawMessage(n), true); err != nil {
+	if _, err := c.call(ctx, json.RawMessage(n), true, false, 0); err != nil {
 		return err
 	}
 

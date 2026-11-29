@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 )
@@ -18,7 +19,7 @@ import (
 //   - `tcp`, `tcp4`, `tcp6`: Establishes a standard TCP connection. Address is `host:port`.
 //   - `udp`, `udp4`, `udp6`: Uses UDP. Address is `host:port`. Note: UDP is connectionless; `Dial` sets up the local side.
 //   - `unix`, `unixgram`, `unixpacket`: Connects to a Unix domain socket. Address is the socket file path.
-//   - `http`, `https`: Connects via HTTP(S). The full URL is used. Creates a client wrapping an [*HTTPBridge].
+//   - `http`, `https`: Connects via HTTP(S). The full URL is used.
 //   - `tls`: Establishes a TLS connection over TCP. Address is `host:port`. Uses default [*tls.Config].
 //   - `tls4`: Establishes a TLS connection over TCPv4. Address is `host:port`. Uses default [*tls.Config].
 //   - `tls6`: Establishes a TLS connection over TCPv6. Address is `host:port`. Uses default [*tls.Config].
@@ -63,24 +64,16 @@ func dial(ctx context.Context, network, addr string) (*TransportClient, error) {
 		return nil, err
 	}
 
-	// Wrap the connection with a new client using standard stream encoder/decoder.
+	// Use the owned stream transport on the connection.
 	return NewTransportClientIO(conn), nil
 }
 
-// dialHTTP is an internal helper for creating a client that communicates over HTTP/HTTPS.
-// It initializes an [*HTTPBridge] which acts as both the [Encoder] and [Decoder]
-// for the [*TransportClient].
 func dialHTTP(ctx context.Context, uri string) (*TransportClient, error) {
-	// Check context cancellation before proceeding.
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	// Create the bridge that handles HTTP request/response logic.
-	bridge := NewHTTPBridge(uri)
-
-	// Create a client using the bridge for both encoding and decoding.
-	return NewTransportClient(bridge, bridge), nil
+	return &TransportClient{http: &httpTransport{client: new(http.Client), url: uri}}, nil
 }
 
 // dialTLS is an internal helper to establish TLS connections.

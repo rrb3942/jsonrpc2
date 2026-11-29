@@ -1,6 +1,7 @@
 package jsonrpc2
 
 import (
+	jsonv2 "encoding/json/v2"
 	"sync"
 	"testing"
 
@@ -340,22 +341,22 @@ func TestBatch_MarshalJSON_Request(t *testing.T) {
 	]`
 
 	// Marshal
-	jsonData, err := Marshal(batch)
+	jsonData, err := marshal(batch)
 	assert.NoError(t, err, "Marshaling request batch should not produce an error")
 	assert.JSONEq(t, expectedJSON, string(jsonData), "Marshaled request batch JSON should match expected")
 
 	// Test empty batch
 	emptyBatch := NewBatch[*Request](0)
-	jsonData, err = Marshal(emptyBatch)
+	jsonData, err = marshal(emptyBatch)
 	assert.NoError(t, err, "Marshaling empty request batch should not produce an error")
 	assert.Equal(t, "[]", string(jsonData), "Marshaled empty request batch should be '[]'")
 
-	// Test nil batch (should marshal as null)
+	// Test nil batch (v2 encodes it as an empty array)
 	var nilBatch Batch[*Request]
 
-	jsonData, err = Marshal(nilBatch)
+	jsonData, err = marshal(nilBatch)
 	assert.NoError(t, err, "Marshaling nil request batch should not produce an error")
-	assert.Equal(t, "null", string(jsonData), "Marshaled nil request batch should be 'null'")
+	assert.Equal(t, "[]", string(jsonData), "Marshaled nil request batch should be '[]'")
 }
 
 func TestBatch_UnmarshalJSON_Request(t *testing.T) {
@@ -381,7 +382,7 @@ func TestBatch_UnmarshalJSON_Request(t *testing.T) {
 	// Unmarshal
 	var actualBatch Batch[*Request]
 
-	err := Unmarshal([]byte(inputJSON), &actualBatch)
+	err := unmarshal([]byte(inputJSON), &actualBatch)
 	assert.NoError(t, err, "Unmarshalling valid request batch JSON should not produce an error")
 
 	// Deep comparison is tricky due to unexported fields and potential raw messages.
@@ -407,7 +408,7 @@ func TestBatch_UnmarshalJSON_Request(t *testing.T) {
 	// Test empty array
 	var emptyBatch Batch[*Request]
 
-	err = Unmarshal([]byte("[]"), &emptyBatch)
+	err = unmarshal([]byte("[]"), &emptyBatch)
 	assert.NoError(t, err, "Unmarshalling '[]' should not produce an error")
 	assert.NotNil(t, emptyBatch, "Unmarshaled empty batch should not be nil") // Should be an empty slice, not nil
 	assert.Len(t, emptyBatch, 0, "Unmarshaled empty batch should have length 0")
@@ -415,20 +416,20 @@ func TestBatch_UnmarshalJSON_Request(t *testing.T) {
 	// Test null
 	var nullBatch Batch[*Request]
 
-	err = Unmarshal([]byte("null"), &nullBatch)
+	err = unmarshal([]byte("null"), &nullBatch)
 	assert.NoError(t, err, "Unmarshalling 'null' should not produce an error")
 	assert.Nil(t, nullBatch, "Unmarshaled null batch should be nil") // Should be nil slice
 
 	// Test invalid JSON
 	var invalidBatch Batch[*Request]
 
-	err = Unmarshal([]byte(`[{"method":"test", "id":1`), &invalidBatch) // Malformed JSON
+	err = unmarshal([]byte(`[{"method":"test", "id":1`), &invalidBatch) // Malformed JSON
 	assert.Error(t, err, "Unmarshalling invalid JSON should produce an error")
 
 	// Test invalid type (object instead of array)
-	err = Unmarshal([]byte(`{"method":"test", "id":1}`), &invalidBatch)
+	err = unmarshal([]byte(`{"method":"test", "id":1}`), &invalidBatch)
 	assert.Error(t, err, "Unmarshalling JSON object into batch should produce an error")
-	assert.Contains(t, err.Error(), "cannot unmarshal object into Go value of type", "Error message should indicate type mismatch")
+	assert.ErrorAs(t, err, new(*jsonv2.SemanticError), "wrong top-level kind")
 }
 
 func TestBatch_Reset(t *testing.T) {
@@ -493,22 +494,22 @@ func TestBatch_MarshalJSON_Response(t *testing.T) {
 	]`
 
 	// Marshal
-	jsonData, err := Marshal(batch)
+	jsonData, err := marshal(batch)
 	assert.NoError(t, err, "Marshaling response batch should not produce an error")
 	assert.JSONEq(t, expectedJSON, string(jsonData), "Marshaled response batch JSON should match expected")
 
 	// Test empty batch
 	emptyBatch := NewBatch[*Response](0)
-	jsonData, err = Marshal(emptyBatch)
+	jsonData, err = marshal(emptyBatch)
 	assert.NoError(t, err, "Marshaling empty response batch should not produce an error")
 	assert.Equal(t, "[]", string(jsonData), "Marshaled empty response batch should be '[]'")
 
-	// Test nil batch (should marshal as null)
+	// Test nil batch (v2 encodes it as an empty array)
 	var nilBatch Batch[*Response]
 
-	jsonData, err = Marshal(nilBatch)
+	jsonData, err = marshal(nilBatch)
 	assert.NoError(t, err, "Marshaling nil response batch should not produce an error")
-	assert.Equal(t, "null", string(jsonData), "Marshaled nil response batch should be 'null'")
+	assert.Equal(t, "[]", string(jsonData), "Marshaled nil response batch should be '[]'")
 }
 
 func TestBatch_UnmarshalJSON_Response(t *testing.T) {
@@ -534,7 +535,7 @@ func TestBatch_UnmarshalJSON_Response(t *testing.T) {
 	// Unmarshal
 	var actualBatch Batch[*Response]
 
-	err := Unmarshal([]byte(inputJSON), &actualBatch)
+	err := unmarshal([]byte(inputJSON), &actualBatch)
 	assert.NoError(t, err, "Unmarshalling valid response batch JSON should not produce an error")
 
 	// Deep comparison is tricky. Compare lengths and key fields.
@@ -558,7 +559,7 @@ func TestBatch_UnmarshalJSON_Response(t *testing.T) {
 	// Test empty array
 	var emptyBatch Batch[*Response]
 
-	err = Unmarshal([]byte("[]"), &emptyBatch)
+	err = unmarshal([]byte("[]"), &emptyBatch)
 	assert.NoError(t, err, "Unmarshalling '[]' should not produce an error")
 	assert.NotNil(t, emptyBatch, "Unmarshaled empty batch should not be nil")
 	assert.Len(t, emptyBatch, 0, "Unmarshaled empty batch should have length 0")
@@ -566,18 +567,18 @@ func TestBatch_UnmarshalJSON_Response(t *testing.T) {
 	// Test null
 	var nullBatch Batch[*Response]
 
-	err = Unmarshal([]byte("null"), &nullBatch)
+	err = unmarshal([]byte("null"), &nullBatch)
 	assert.NoError(t, err, "Unmarshalling 'null' should not produce an error")
 	assert.Nil(t, nullBatch, "Unmarshaled null batch should be nil")
 
 	// Test invalid JSON
 	var invalidBatch Batch[*Response]
 
-	err = Unmarshal([]byte(`[{"result":"ok", "id":1`), &invalidBatch) // Malformed JSON
+	err = unmarshal([]byte(`[{"result":"ok", "id":1`), &invalidBatch) // Malformed JSON
 	assert.Error(t, err, "Unmarshalling invalid JSON should produce an error")
 
 	// Test invalid type (object instead of array)
-	err = Unmarshal([]byte(`{"result":"ok", "id":1}`), &invalidBatch)
+	err = unmarshal([]byte(`{"result":"ok", "id":1}`), &invalidBatch)
 	assert.Error(t, err, "Unmarshalling JSON object into batch should produce an error")
-	assert.Contains(t, err.Error(), "cannot unmarshal object into Go value of type", "Error message should indicate type mismatch")
+	assert.ErrorAs(t, err, new(*jsonv2.SemanticError), "wrong top-level kind")
 }

@@ -34,7 +34,7 @@ func newStreamScanner(r io.Reader, maxSize int64) *streamScanner {
 	}
 
 	// Retain the original bytes because jsontext can invalidate its own buffer.
-	resetRequestDecoder(&scanner.decoder, io.TeeReader(input, &scanner.kept))
+	resetJSONDecoder(&scanner.decoder, io.TeeReader(input, &scanner.kept))
 
 	return scanner
 }

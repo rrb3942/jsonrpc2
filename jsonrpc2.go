@@ -12,9 +12,8 @@
 //   - Transport agnostic, supports various underlying transports.
 //   - Stream-based connections ([net.Conn] like TCP, Unix sockets) via [Server.Serve] and [Client].
 //   - Packet-based connections ([net.PacketConn] like UDP, Unix datagram) via [Server.ServePacket] and [Client].
-//   - HTTP(S) via [HTTPHandler] for servers and [NewHTTPBridge] for clients.
-//   - JSON: The server uses encoding/json/v2. The legacy client uses [Marshal], [Unmarshal], [NewJSONEncoder], and [NewJSONDecoder] as configurable hooks.
-//   - Client Codecs: Implement [Encoder] and [Decoder] to customize client transport I/O.
+//   - HTTP(S) via [HTTPHandler] for servers and [DialTransport] for clients.
+//   - JSON: Clients and servers use encoding/json/v2.
 //   - Middleware/Hooks: Use [Binder] for server lifecycle management and [Callbacks] for event handling (errors, panics).
 //   - Method Routing: Use [MethodMux] to route incoming requests to specific handler functions based on the method name.
 //   - Concurrency Control: Configure server-side concurrency using [RPCServer] options ([NoRoutines], [SerialBatch]).
@@ -121,108 +120,6 @@
 // [jsonrpc2 protocol]: https://www.jsonrpc.org/specification
 package jsonrpc2
 
-import (
-	"encoding/json"
-	"io"
-)
+import "encoding/json"
 
 var nullValue = json.RawMessage("null") // Represents the JSON `null` value.
-
-// Marshal defines the legacy client's function for marshaling Go values to JSON.
-// Server JSON uses encoding/json/v2.
-// By default, it uses [encoding/json.Marshal]. Applications can replace this
-// variable *at startup* with a different marshaling function, for example,
-// from a third-party JSON library like `github.com/bytedance/sonic`.
-//
-// The replacement function must have the same signature as `json.Marshal`.
-// Ensure the replacement is compatible with the JSON-RPC 2.0 specification
-// and the expectations of the [Encoder] interfaces used
-// within this package (e.g., handling of standard types, `json.Marshaler`).
-//
-// Example (using sonic):
-//
-//	import "github.com/bytedance/sonic"
-//
-//	func init() {
-//	    jsonrpc2.Marshal = sonic.ConfigDefault.Marshal
-//	}
-var Marshal = json.Marshal
-
-// Unmarshal defines the legacy client's function for decoding JSON into Go values.
-// Server JSON uses encoding/json/v2.
-// By default, it uses [encoding/json.Unmarshal]. Applications can replace this
-// variable *at startup* with a different unmarshalling function.
-//
-// The replacement function must have the same signature as `json.Unmarshal`.
-// Ensure the replacement is compatible with the JSON-RPC 2.0 specification
-// and the expectations of the [Decoder] interfaces (e.g.,
-// handling of standard types, `json.Unmarshaler`, `json.RawMessage`).
-//
-// Example (using sonic):
-//
-//	import "github.com/bytedance/sonic"
-//
-//	func init() {
-//	    jsonrpc2.Unmarshal = sonic.ConfigDefault.Unmarshal
-//	}
-var Unmarshal = json.Unmarshal
-
-// JSONEncoder defines the interface required for stream-based JSON encoding,
-// compatible with [encoding/json.Encoder]. It's used by the default implementations
-// of [Encoder].
-type JSONEncoder interface {
-	// Encode writes the JSON encoding of v to the stream, followed by a newline character.
-	Encode(v any) error
-}
-
-// NewJSONEncoder creates [JSONEncoder] instances for the legacy client.
-// Server JSON uses encoding/json/v2.
-// By default, it returns a standard [encoding/json.Encoder]. Applications can
-// replace this variable *at startup* to use a custom encoder implementation,
-// perhaps one that wraps a different JSON library or adds custom behavior.
-//
-// The returned [JSONEncoder] must be compatible with the usage within the
-// default [Encoder] implementations.
-//
-// Example (using sonic):
-//
-//	import (
-//	    "io"
-//	    "github.com/bytedance/sonic"
-//	    "github.com/rrb3942/jsonrpc2"
-//	)
-//
-//	func init() {
-//	    jsonrpc2.NewJSONEncoder = func(w io.Writer) jsonrpc2.JSONEncoder { return sonic.ConfigDefault.NewEncoder(w) }
-//	}
-var NewJSONEncoder = func(w io.Writer) JSONEncoder { return json.NewEncoder(w) }
-
-// JSONDecoder defines the interface required for stream-based JSON decoding,
-// compatible with [encoding/json.Decoder]. It's used by the default implementations
-// of [Decoder].
-type JSONDecoder interface {
-	// Decode reads the next JSON-encoded value from its input and stores it in the value pointed to by v.
-	Decode(v any) error
-}
-
-// NewJSONDecoder creates [JSONDecoder] instances for the legacy client.
-// Server JSON uses encoding/json/v2.
-// By default, it returns a standard [encoding/json.Decoder]. Applications can
-// replace this variable *at startup* to use a custom decoder implementation.
-//
-// The returned [JSONDecoder] must be compatible with the usage within the
-// default [Decoder] implementations. Ensure it handles
-// JSON-RPC structures correctly (e.g., reading distinct objects/arrays).
-//
-// Example (using sonic):
-//
-//	import (
-//	    "io"
-//	    "github.com/bytedance/sonic"
-//	    "github.com/rrb3942/jsonrpc2"
-//	)
-//
-//	func init() {
-//	    jsonrpc2.NewJSONDecoder = func(r io.Reader) jsonrpc2.JSONDecoder { return sonic.ConfigDefault.NewDecoder(r) }
-//	}
-var NewJSONDecoder = func(r io.Reader) JSONDecoder { return json.NewDecoder(r) }

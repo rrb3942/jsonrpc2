@@ -126,9 +126,9 @@ func TestOversizedHTTPResponse(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`, string(data))
 
-	bridge := NewHTTPBridge(server.URL)
+	client, err := DialTransport(t.Context(), server.URL)
+	require.NoError(t, err)
 
-	client := NewTransportClient(bridge, bridge)
 	defer client.Close()
 
 	rpcResp, err := client.Call(t.Context(), NewRequestWithParams(int64(1), "ping", NewParamsArray([]string{strings.Repeat("x", 128)})))

@@ -87,7 +87,7 @@ func TestDialTransport(t *testing.T) {
 		client, err := DialTransport(ctx, "tcp:"+addr)
 		require.NoError(t, err)
 		require.NotNil(t, client)
-		assert.ErrorIs(t, client.Close(), net.ErrClosed)
+		assert.NoError(t, client.Close())
 	})
 
 	t.Run("TCP_Failure_Refused", func(t *testing.T) {
@@ -107,7 +107,7 @@ func TestDialTransport(t *testing.T) {
 		require.NotNil(t, client)
 		// UDP doesn't have a persistent connection in the same way TCP does,
 		// but the client still needs closing.
-		assert.ErrorIs(t, client.Close(), net.ErrClosed)
+		assert.NoError(t, client.Close())
 	})
 
 	t.Run("UDP_Failure_InvalidAddr", func(t *testing.T) {
@@ -138,7 +138,7 @@ func TestDialTransport(t *testing.T) {
 		client, err := DialTransport(ctx, "unix://"+sockPath)
 		require.NoError(t, err)
 		require.NotNil(t, client)
-		assert.ErrorIs(t, client.Close(), net.ErrClosed)
+		assert.NoError(t, client.Close())
 	})
 
 	t.Run("Unix_Failure_NotFound", func(t *testing.T) {
@@ -156,7 +156,7 @@ func TestDialTransport(t *testing.T) {
 
 	// --- HTTP Tests ---
 	t.Run("HTTP_Success", func(t *testing.T) {
-		// We don't need a real server, just need DialTransport to create the HTTPBridge client
+		// We don't need a real server, just need DialTransport to initialize the HTTP client
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			// No need to actually handle RPC, just need the server running
 			w.WriteHeader(http.StatusOK)
@@ -166,13 +166,10 @@ func TestDialTransport(t *testing.T) {
 		client, err := DialTransport(ctx, server.URL) // Use the test server's URL
 		require.NoError(t, err)
 		require.NotNil(t, client)
-		// Check if the underlying encoder/decoder is an HTTPBridge
-		_, okE := client.e.(*HTTPBridge)
-		_, okD := client.d.(*HTTPBridge)
-
-		assert.True(t, okE, "Encoder should be HTTPBridge")
-		assert.True(t, okD, "Decoder should be HTTPBridge")
-		assert.NoError(t, client.Close()) // HTTPBridge close is a no-op currently
+		require.NotNil(t, client.http)
+		assert.Equal(t, server.URL, client.http.url)
+		assert.Nil(t, client.stream)
+		assert.NoError(t, client.Close())
 	})
 
 	t.Run("HTTP_Failure_InvalidURL", func(t *testing.T) {

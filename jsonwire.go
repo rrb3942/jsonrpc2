@@ -3,6 +3,16 @@ package jsonrpc2
 import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
+)
+
+var (
+	// ErrEncoding identifies an error encoding a JSON-RPC message.
+	ErrEncoding = errors.New("jsonrpc2: encoding error")
+	// ErrDecoding identifies an error decoding a JSON-RPC message.
+	ErrDecoding = errors.New("jsonrpc2: decoding error")
+	// ErrJSONTooLarge indicates the incoming message exceeded its read limit.
+	ErrJSONTooLarge = errors.New("jsonrpc2: JSON payload larger than configured read limit")
 )
 
 var wireJSONOptions = jsontext.AllowDuplicateNames(true)

@@ -41,39 +41,58 @@ type message struct {
 	batch bool
 }
 
-type requestScanner struct {
+type jsonScanner struct {
 	decoder jsontext.Decoder
 	reader  bytes.Buffer
 }
 
-var requestScanners = sync.Pool{New: func() any { return new(requestScanner) }}
+var jsonScanners = sync.Pool{New: func() any { return new(jsonScanner) }}
 
-func (s *requestScanner) reset(raw []byte) {
+func (s *jsonScanner) reset(raw []byte) {
 	s.reader = *bytes.NewBuffer(raw)
-	resetRequestDecoder(&s.decoder, &s.reader)
+	resetJSONDecoder(&s.decoder, &s.reader)
 }
 
-func resetRequestDecoder(dec *jsontext.Decoder, r io.Reader) {
+func resetJSONDecoder(dec *jsontext.Decoder, r io.Reader) {
 	dec.Reset(r, wireJSONOptions)
 }
 
 func scan(raw []byte, from net.Addr) (message, error) {
 	msg := message{from: from, raw: raw}
-	//nolint:errcheck // The pool contains only *requestScanner values.
-	s := requestScanners.Get().(*requestScanner)
-	s.reset(raw)
-	spans, batch, err := walk(&s.decoder, 0)
-	end := s.decoder.InputOffset()
-	s.reset(nil) // Release the caller's buffer before putting the decoder back.
-	requestScanners.Put(s)
 
-	if err != nil || len(bytes.TrimLeft(raw[end:], jsonWhitespace)) != 0 {
-		return msg, unmarshal(raw, new(json.RawMessage))
+	err := withJSONScanner(raw, func(dec *jsontext.Decoder) error {
+		spans, batch, err := walk(dec, 0)
+		if err == nil {
+			msg.raw, msg.spans, msg.batch = raw[:dec.InputOffset()], spans, batch
+		}
+
+		return err
+	})
+	if err != nil {
+		return message{from: from, raw: raw}, err
 	}
 
-	msg.raw, msg.spans, msg.batch = raw[:end], spans, batch
-
 	return msg, nil
+}
+
+func withJSONScanner(raw []byte, read func(*jsontext.Decoder) error) error {
+	//nolint:errcheck // The pool contains only *jsonScanner values.
+	scanner := jsonScanners.Get().(*jsonScanner)
+
+	scanner.reset(raw)
+	defer func() {
+		scanner.reset(nil) // Release the caller's buffer before pooling.
+		jsonScanners.Put(scanner)
+	}()
+
+	err := read(&scanner.decoder)
+	if err != nil || len(bytes.TrimLeft(raw[scanner.decoder.InputOffset():], jsonWhitespace)) != 0 {
+		if syntaxErr := unmarshal(raw, new(json.RawMessage)); syntaxErr != nil {
+			return syntaxErr
+		}
+	}
+
+	return err
 }
 
 // walk retains offsets because subsequent decoder reads can overwrite returned bytes.
@@ -148,7 +167,7 @@ func walkElement(dec *jsontext.Decoder, origin int64, kind jsontext.Kind) (span,
 
 		switch field {
 		case fieldVersion:
-			if !bytes.Equal(raw, quotedProtocolVersion) && (raw.Kind() != '"' || requestString(raw) != ProtocolVersion) {
+			if !isProtocolVersion(raw) {
 				element.invalid |= field
 			}
 		case fieldMethod:
@@ -236,16 +255,19 @@ func (s *span) request(own []byte, base int) *Request {
 	}
 
 	if s.id.end != 0 {
-		raw := s.id.bytes(own, base)
-		switch raw[0] {
-		case 'n':
-			req.ID = NewNullID()
-		case '"':
-			req.ID = NewID(requestString(raw))
-		default:
-			req.ID = NewID(json.Number(raw))
-		}
+		req.ID = idFromRaw(s.id.bytes(own, base))
 	}
 
 	return req
+}
+
+func idFromRaw(raw jsontext.Value) ID {
+	switch raw.Kind() {
+	case 'n':
+		return NewNullID()
+	case '"':
+		return NewID(requestString(raw))
+	default:
+		return NewID(json.Number(raw))
+	}
 }

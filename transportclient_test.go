@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"net"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // mockConn implements net.Conn but allows simulating read/write errors and delays.
@@ -239,9 +244,7 @@ func TestTransportClient_Notify(t *testing.T) {
 	}
 
 	// Close the client-side writer to signal EOF to the server reader, allowing simulateServer to exit.
-	if c, ok := client.e.(io.Closer); ok {
-		c.Close()
-	}
+	require.NoError(t, client.Close())
 
 	wg.Wait() // Ensure server goroutine finishes processing
 
@@ -297,8 +300,8 @@ func TestTransportClient_Close(t *testing.T) {
 	if err == nil {
 		t.Fatal("client.Call() on closed client should fail, but succeeded")
 	}
-	// The exact error might vary (e.g., io.ErrClosedPipe), check it's not nil
-	t.Logf("Call on closed client failed as expected: %v", err)
+
+	assert.ErrorIs(t, err, io.EOF)
 
 	// Test closing with underlying error
 	expectedErr := errors.New("mock close error")
@@ -416,7 +419,7 @@ func TestTransportClient_Call_DecodeError(t *testing.T) {
 	}
 
 	// Check if it's a json syntax error or similar io error
-	var syntaxError *json.SyntaxError
+	var syntaxError *jsontext.SyntacticError
 	if !errors.As(err, &syntaxError) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("TransportClient.Call failed with unexpected error type: %v", err)
 	} else {
@@ -561,9 +564,7 @@ func TestTransportClient_NotifyBatch(t *testing.T) {
 	}
 
 	// Close the client-side writer to signal EOF
-	if c, ok := client.e.(io.Closer); ok {
-		c.Close()
-	}
+	require.NoError(t, client.Close())
 
 	wg.Wait()
 
@@ -575,92 +576,244 @@ func TestTransportClient_NotifyBatch(t *testing.T) {
 // --- Raw Tests ---
 
 func TestTransportClient_CallRaw(t *testing.T) {
-	serverReader, serverWriter := io.Pipe()
+	raw := RawRequest(`{"jsonrpc": "2.0", "method": "rawMethod", "params": [1, 2], "id": "req-raw"}`)
 
-	client, clientWriter, _ := setupTestTransportClient(serverWriter)
+	var output bytes.Buffer
+
+	reply := `{"jsonrpc":"2.0","result":3,"id":"req-raw"}`
+
+	client := NewTransportClientIO(serverTestStream{strings.NewReader(reply), &output})
 	defer client.Close()
 
-	rawReq := RawRequest(`{"jsonrpc": "2.0", "method": "rawMethod", "params": [1, 2], "id": "req-raw"}`)
-	expectedResp := NewResponseWithResult("req-raw", int(3))
-
-	var wg sync.WaitGroup
-
-	wg.Add(1)
-
-	go func() {
-		defer wg.Done()
-
-		simulateServer(t, serverReader, clientWriter, func(rawReq json.RawMessage) json.RawMessage {
-			// Basic check on method
-			if !strings.Contains(string(rawReq), `"method":"rawMethod"`) {
-				t.Errorf("Server received wrong raw request: %s", string(rawReq))
-			}
-
-			respBytes, _ := json.Marshal(expectedResp)
-
-			return respBytes
-		})
-	}()
-
-	resp, err := client.CallRaw(t.Context(), rawReq)
-	if err != nil {
-		t.Fatalf("TransportClient.CallRaw failed: %v", err)
-	}
+	resp, err := client.CallRaw(t.Context(), raw)
+	require.NoError(t, err)
+	assert.Equal(t, string(raw)+"\n", output.String())
 
 	var result int
-	if err := resp.Result.Unmarshal(&result); err != nil || result != 3 {
-		t.Errorf("TransportClient received wrong result: got %v (err: %v), want %d", resp.Result.value, err, 3)
-	}
 
-	respID, _ := resp.ID.String()
-	if respID != "req-raw" {
-		t.Errorf("TransportClient received wrong ID: got %s, want %s", respID, "req-raw")
-	}
+	require.NoError(t, resp.Result.Unmarshal(&result))
+	assert.Equal(t, 3, result)
 
-	wg.Wait()
+	id, ok := resp.ID.String()
+	assert.True(t, ok)
+	assert.Equal(t, "req-raw", id)
 }
 
 func TestTransportClient_NotifyRaw(t *testing.T) {
-	serverReader, serverWriter := io.Pipe()
+	raw := RawNotification(`{"jsonrpc": "2.0", "method": "rawNotify", "params": {"status": "done"}}`)
 
-	client, clientWriter, _ := setupTestTransportClient(serverWriter)
+	var output bytes.Buffer
+
+	reader := streamReadFunc(func([]byte) (int, error) {
+		t.Error("a notification should not read a response")
+		return 0, io.EOF
+	})
+
+	client := NewTransportClientIO(serverTestStream{reader, &output})
 	defer client.Close()
 
-	rawNotif := RawNotification(`{"jsonrpc": "2.0", "method": "rawNotify", "params": {"status": "done"}}`)
+	require.NoError(t, client.NotifyRaw(t.Context(), raw))
+	assert.Equal(t, string(raw)+"\n", output.String())
+}
 
-	var wg sync.WaitGroup
+func TestTransportClient_CanceledStreamCallKeepsError(t *testing.T) {
+	ctx, stop := context.WithTimeout(t.Context(), serverTestTimeout)
+	defer stop()
 
-	wg.Add(1)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
 
-	serverReceived := false
+	defer listener.Close()
+
+	client, err := DialTransport(ctx, "tcp:"+listener.Addr().String())
+	require.NoError(t, err)
+
+	defer client.Close()
+
+	peer, err := listener.Accept()
+	require.NoError(t, err)
+
+	defer peer.Close()
+
+	require.NoError(t, peer.SetDeadline(time.Now().Add(serverTestTimeout)))
+
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	done := make(chan error, 1)
 
 	go func() {
-		defer wg.Done()
-
-		simulateServer(t, serverReader, clientWriter, func(rawReq json.RawMessage) json.RawMessage {
-			serverReceived = true
-
-			if !strings.Contains(string(rawReq), `"method":"rawNotify"`) {
-				t.Errorf("Server received wrong raw notification: %s", string(rawReq))
-			}
-
-			return nil // No response
-		})
+		_, callErr := client.Call(callCtx, NewRequest(int64(1), "first"))
+		done <- callErr
 	}()
 
-	err := client.NotifyRaw(t.Context(), rawNotif)
-	if err != nil {
-		t.Fatalf("TransportClient.NotifyRaw failed: %v", err)
+	var request Request
+
+	require.NoError(t, json.NewDecoder(peer).Decode(&request))
+	assert.Equal(t, NewID(json.Number("1")), request.ID)
+
+	cancel()
+
+	var firstErr error
+
+	select {
+	case firstErr = <-done:
+		require.ErrorIs(t, firstErr, context.Canceled)
+	case <-ctx.Done():
+		t.Fatal("canceled call did not return")
 	}
 
-	// Close the client-side writer to signal EOF
-	if c, ok := client.e.(io.Closer); ok {
-		c.Close()
+	var readErr *net.OpError
+
+	require.ErrorAs(t, firstErr, &readErr)
+	require.ErrorIs(t, readErr, os.ErrDeadlineExceeded)
+
+	_, err = io.WriteString(peer, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"one\"}\n")
+	require.NoError(t, err)
+
+	reply, err := client.Call(t.Context(), NewRequest(int64(2), "second"))
+	assert.ErrorIs(t, err, readErr)
+	assert.NotErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	assert.Nil(t, reply)
+}
+
+type partialWriteStream struct {
+	serverTestStream
+	err    error
+	writes int
+}
+
+func (s *partialWriteStream) Write(p []byte) (int, error) {
+	s.writes++
+	if s.writes == 1 {
+		const prefixLength = 8
+
+		n, _ := s.Writer.Write(p[:prefixLength])
+
+		return n, s.err
 	}
 
-	wg.Wait()
+	return s.Writer.Write(p)
+}
 
-	if !serverReceived {
-		t.Error("Server did not receive the raw notification")
+func TestTransportClient_PartialWriteKeepsError(t *testing.T) {
+	var output bytes.Buffer
+
+	writeErr := errors.New("partial write")
+	stream := &partialWriteStream{serverTestStream: serverTestStream{strings.NewReader(pingReply), &output}, err: writeErr}
+	client := NewTransportClientIO(stream)
+
+	_, firstErr := client.Call(t.Context(), NewRequest(int64(1), "first"))
+	require.ErrorIs(t, firstErr, writeErr)
+	assert.NotEmpty(t, output.String())
+
+	firstWrite := output.String()
+	reply, err := client.Call(t.Context(), NewRequest(int64(2), "second"))
+	assert.ErrorIs(t, err, firstErr)
+	assert.Nil(t, reply)
+	assert.Equal(t, 1, stream.writes)
+	assert.Equal(t, firstWrite, output.String())
+}
+
+type deadlineRecordingStream struct {
+	cancel        context.CancelFunc
+	interrupted   chan struct{}
+	replies       []string
+	readDeadline  atomic.Bool
+	writeDeadline atomic.Bool
+}
+
+func (s *deadlineRecordingStream) SetReadDeadline(deadline time.Time) error {
+	s.readDeadline.Store(!deadline.IsZero())
+
+	return nil
+}
+
+func (s *deadlineRecordingStream) SetWriteDeadline(deadline time.Time) error {
+	s.writeDeadline.Store(!deadline.IsZero())
+
+	if !deadline.IsZero() {
+		close(s.interrupted)
 	}
+
+	return nil
+}
+
+func (s *deadlineRecordingStream) Read(p []byte) (int, error) {
+	if s.readDeadline.Load() {
+		return 0, os.ErrDeadlineExceeded
+	}
+
+	if len(s.replies) == 0 {
+		return 0, io.EOF
+	}
+
+	n := copy(p, s.replies[0])
+	s.replies[0] = s.replies[0][n:]
+
+	if s.replies[0] == "" {
+		s.replies = s.replies[1:]
+		if s.cancel != nil {
+			s.cancel()
+			s.cancel = nil
+
+			// The reply bytes are ready. Let the interrupt run before returning them.
+			select {
+			case <-s.interrupted:
+			case <-time.After(serverTestTimeout):
+				return 0, errors.New("stream cancellation never set a deadline")
+			}
+		}
+	}
+
+	return n, nil
+}
+
+func (s *deadlineRecordingStream) Write(p []byte) (int, error) {
+	if s.writeDeadline.Load() {
+		return 0, os.ErrDeadlineExceeded
+	}
+
+	return len(p), nil
+}
+
+func TestTransportClient_ClearsDeadlinesAfterSuccessfulReply(t *testing.T) {
+	callCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	stream := &deadlineRecordingStream{
+		cancel:      cancel,
+		interrupted: make(chan struct{}),
+		replies:     []string{pingReply, pingReply2},
+	}
+	client := NewTransportClientIO(stream)
+
+	first, err := client.Call(callCtx, NewRequest(int64(1), "ping"))
+	require.NoError(t, err)
+	assert.Equal(t, NewID(json.Number("1")), first.ID)
+	assert.ErrorIs(t, callCtx.Err(), context.Canceled)
+	assert.False(t, stream.readDeadline.Load(), "read deadline was not cleared")
+	assert.False(t, stream.writeDeadline.Load(), "write deadline was not cleared")
+
+	second, err := client.Call(t.Context(), NewRequest(int64(2), "ping"))
+	require.NoError(t, err)
+	assert.Equal(t, NewID(json.Number("2")), second.ID)
+}
+
+func TestTransportClient_FailedResponseDrainKeepsError(t *testing.T) {
+	var output bytes.Buffer
+
+	raw := `{"id":true,"result":]}` + pingReply
+	client := NewTransportClientIO(serverTestStream{strings.NewReader(raw), &output})
+
+	_, firstErr := client.Call(t.Context(), NewRequest(int64(1), "first"))
+	require.ErrorAs(t, firstErr, new(*jsontext.SyntacticError))
+
+	firstWrite := output.String()
+
+	reply, err := client.Call(t.Context(), NewRequest(int64(2), "second"))
+	assert.ErrorIs(t, err, firstErr)
+	assert.Nil(t, reply)
+	assert.Equal(t, firstWrite, output.String())
 }

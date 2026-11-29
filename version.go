@@ -1,6 +1,8 @@
 package jsonrpc2
 
 import (
+	"bytes"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 )
@@ -73,4 +75,8 @@ func (v Version) MarshalJSON() ([]byte, error) { // Note: receiver is value type
 	}
 
 	return buf, nil
+}
+
+func isProtocolVersion(raw jsontext.Value) bool {
+	return bytes.Equal(raw, quotedProtocolVersion) || raw.Kind() == '"' && requestString(raw) == ProtocolVersion
 }

@@ -28,7 +28,7 @@ func makeParamsFromAny(v any) (Params, error) {
 	}
 
 	// Marshal the non-nil value to JSON bytes.
-	raw, err := Marshal(v)
+	raw, err := marshal(v)
 	if err != nil {
 		return Params{}, fmt.Errorf("jsonrpc2: failed to marshal params: %w", err)
 	}

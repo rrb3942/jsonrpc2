@@ -19,40 +19,73 @@ import (
 
 // --- Mocks ---
 
-// mockPoolClient implements the minimum required methods for pool testing.
+// mockPoolClient simulates replies and write failures on a stream.
 type mockPoolClient struct {
-	encodeFunc    func(ctx context.Context, v any) error
-	decodeFunc    func(ctx context.Context, v any) error
-	unmarshalFunc func(data []byte, v any) error // Keep for direct unmarshal if needed by Decode simulation
-	closeFunc     func() error
-	closeCount    atomic.Int32
+	encodeFunc  func(context.Context, json.RawMessage) error
+	decodeFunc  func(context.Context, any) error
+	closeFunc   func() error
+	writeCtx    context.Context //nolint:containedctx // Models the lifetime of the current write deadline.
+	cancelWrite context.CancelFunc
+	pending     []byte
+	initWrite   sync.Once
+	readReady   bool
+	closeCount  atomic.Int32
 }
 
-func (m *mockPoolClient) Encode(ctx context.Context, v any) error {
-	if m.encodeFunc != nil {
-		return m.encodeFunc(ctx, v)
+func (m *mockPoolClient) writeContext() context.Context {
+	m.initWrite.Do(func() {
+		m.writeCtx, m.cancelWrite = context.WithCancel(context.Background())
+	})
+
+	return m.writeCtx
+}
+
+func (*mockPoolClient) SetReadDeadline(time.Time) error { return nil }
+
+func (m *mockPoolClient) SetWriteDeadline(deadline time.Time) error {
+	if !deadline.IsZero() {
+		_ = m.writeContext()
+		m.cancelWrite()
 	}
-	// Default success if no func provided
+
 	return nil
 }
 
-func (m *mockPoolClient) Decode(ctx context.Context, v any) error {
-	if m.decodeFunc != nil {
-		return m.decodeFunc(ctx, v)
+func (m *mockPoolClient) Write(data []byte) (int, error) {
+	if m.encodeFunc != nil {
+		if err := m.encodeFunc(m.writeContext(), data); err != nil {
+			return 0, err
+		}
 	}
-	// Default: Simulate decoding a standard success response if no func provided
-	// This requires the unmarshalFunc or default json.Unmarshal to work.
-	dummyResp := json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":"ok"}`)
 
-	return m.Unmarshal(dummyResp, v)
+	m.readReady = true
+
+	return len(data), nil
 }
 
-func (m *mockPoolClient) Unmarshal(data []byte, v any) error {
-	if m.unmarshalFunc != nil {
-		return m.unmarshalFunc(data, v)
+func (m *mockPoolClient) Read(dst []byte) (int, error) {
+	if m.readReady {
+		m.readReady = false
+
+		raw := json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":"ok"}`)
+		if m.decodeFunc != nil {
+			if err := m.decodeFunc(context.Background(), &raw); err != nil {
+				return 0, err
+			}
+		}
+
+		raw = append(raw, '\n')
+		m.pending = raw
 	}
-	// Default unmarshal if none provided
-	return json.Unmarshal(data, v)
+
+	if len(m.pending) == 0 {
+		return 0, io.EOF
+	}
+
+	count := copy(dst, m.pending)
+	m.pending = m.pending[count:]
+
+	return count, nil
 }
 
 func (m *mockPoolClient) Close() error {
@@ -73,8 +106,8 @@ func setupTestPool(t *testing.T, config ClientPoolConfig, dialFunc func(ctx cont
 		// Default mock dialer if none provided
 		dialFunc = func(_ context.Context, _ string) (*TransportClient, error) {
 			mockC := &mockPoolClient{}
-			// Wrap mock in actual Client struct using its Encoder/Decoder interfaces
-			return NewTransportClient(mockC, mockC), nil
+			// Exercise the stream client against the mock wire.
+			return NewTransportClientIO(mockC), nil
 		}
 	}
 
@@ -98,7 +131,7 @@ func TestNewTransportClientPool(t *testing.T) {
 
 			mockC := &mockPoolClient{}
 
-			return NewTransportClient(mockC, mockC), nil
+			return NewTransportClientIO(mockC), nil
 		}
 		config := ClientPoolConfig{URI: "mock://"}
 
@@ -119,7 +152,7 @@ func TestNewTransportClientPool(t *testing.T) {
 
 			mockC := &mockPoolClient{}
 
-			return NewTransportClient(mockC, mockC), nil
+			return NewTransportClientIO(mockC), nil
 		}
 		config := ClientPoolConfig{URI: "mock://", AcquireOnCreate: true}
 		pool, err := NewClientPoolWithDialer(t.Context(), config, dialFunc)
@@ -182,11 +215,11 @@ func TestClientPool_Call_Success(t *testing.T) {
 	encodeCount := atomic.Int32{}
 	decodeCount := atomic.Int32{}
 	mockC := &mockPoolClient{
-		encodeFunc: func(_ context.Context, v any) error {
+		encodeFunc: func(_ context.Context, v json.RawMessage) error {
 			encodeCount.Add(1)
 
-			req, ok := v.(*Request)
-			require.True(t, ok, "Expected *Request type")
+			var req Request
+			require.NoError(t, json.Unmarshal(v, &req))
 			assert.Equal(t, "testMethod", req.Method)
 
 			return nil // Simulate successful encode
@@ -197,12 +230,12 @@ func TestClientPool_Call_Success(t *testing.T) {
 			resp := NewResponseWithResult(int64(1), "success") // Assuming ID 1 from req
 			raw, err := json.Marshal(resp)
 			assert.NoError(t, err)
-			// Need to unmarshal the raw response into the Response struct pointer passed to Decode
+			// Read asks the fixture to fill a *json.RawMessage.
 			return json.Unmarshal(raw, v)
 		},
 	}
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 	config := ClientPoolConfig{URI: "mock://", Retries: 1} // 1 retry = 2 attempts
 
@@ -243,11 +276,11 @@ func TestClientPool_Call_RetryableError(t *testing.T) {
 		currentDial := dialCount.Add(1)
 
 		if currentDial == 1 {
-			wg.Add(2)
+			wg.Add(1)
 		}
 
 		mockC := &mockPoolClient{
-			encodeFunc: func(_ context.Context, _ any) error {
+			encodeFunc: func(_ context.Context, _ json.RawMessage) error {
 				encodeCount.Add(1)
 
 				if currentDial == 1 { // Fail encode on the first client
@@ -278,7 +311,7 @@ func TestClientPool_Call_RetryableError(t *testing.T) {
 			},
 		}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 
 	config := ClientPoolConfig{URI: "mock://", Retries: 1} // 1 retry = 2 attempts
@@ -295,7 +328,7 @@ func TestClientPool_Call_RetryableError(t *testing.T) {
 	assert.EqualValues(t, 2, encodeCount.Load(), "Encode count should be 2 (initial + retry)")
 	assert.EqualValues(t, 1, decodeCount.Load(), "Decode count should be 1 (only on success)")
 	assert.EqualValues(t, 2, dialCount.Load(), "Dial count should be 2 (initial + retry)")
-	assert.EqualValues(t, 2, closeCount.Load(), "Close count should be 2 (first client encode and decoder destroyed)")
+	assert.EqualValues(t, 1, closeCount.Load())
 
 	var result string
 
@@ -320,11 +353,11 @@ func TestClientPool_Call_NonRetryableError(t *testing.T) {
 	var wg sync.WaitGroup
 
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		wg.Add(2)
+		wg.Add(1)
 		dialCount.Add(1)
 
 		mockC := &mockPoolClient{
-			encodeFunc: func(_ context.Context, _ any) error {
+			encodeFunc: func(_ context.Context, _ json.RawMessage) error {
 				encodeCount.Add(1)
 				return nonRetryableErr // Fail encode immediately
 			},
@@ -344,7 +377,7 @@ func TestClientPool_Call_NonRetryableError(t *testing.T) {
 			},
 		}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 
 	config := ClientPoolConfig{URI: "mock://", Retries: 3} // More retries shouldn't matter
@@ -365,7 +398,7 @@ func TestClientPool_Call_NonRetryableError(t *testing.T) {
 	assert.EqualValues(t, 0, decodeCount.Load(), "Decode count should be 0")
 	assert.EqualValues(t, 1, dialCount.Load(), "Dial count should be 1")
 	// Client is destroyed even on non-retryable errors if an error occurred during the call
-	assert.EqualValues(t, 2, closeCount.Load(), "Close count should be 2 (both encoder and decoder closed)")
+	assert.EqualValues(t, 1, closeCount.Load())
 	// Cannot directly assert destroyed count via puddle.Stat, rely on closeCount check.
 	// assert.EqualValues(t, 1, pool.pool.Stat().DestroyedResources(), "Destroy count mismatch")
 }
@@ -381,11 +414,11 @@ func TestClientPool_Call_RetriesExceeded(t *testing.T) {
 	var wg sync.WaitGroup
 
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		wg.Add(2)
+		wg.Add(1)
 		dialCount.Add(1)
 
 		mockC := &mockPoolClient{
-			encodeFunc: func(_ context.Context, _ any) error {
+			encodeFunc: func(_ context.Context, _ json.RawMessage) error {
 				encodeCount.Add(1)
 				return persistentErr // Always fail encode
 			},
@@ -405,7 +438,7 @@ func TestClientPool_Call_RetriesExceeded(t *testing.T) {
 			},
 		}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 
 	config := ClientPoolConfig{URI: "mock://", Retries: 2} // 2 retries = 3 attempts
@@ -424,7 +457,7 @@ func TestClientPool_Call_RetriesExceeded(t *testing.T) {
 	assert.EqualValues(t, 3, encodeCount.Load(), "Encode count should be 3 (initial + 2 retries)")
 	assert.EqualValues(t, 0, decodeCount.Load(), "Decode count should be 0")
 	assert.EqualValues(t, 3, dialCount.Load(), "Dial count should be 3")
-	assert.EqualValues(t, 6, closeCount.Load(), "Close count should be 6 (all clients destroyed both encoders and decoders)")
+	assert.EqualValues(t, 3, closeCount.Load())
 	// Cannot directly assert destroyed count via puddle.Stat, rely on closeCount check.
 	// assert.EqualValues(t, 3, pool.pool.Stat().DestroyedResources(), "Destroy count mismatch")
 }
@@ -433,14 +466,15 @@ func TestClientPool_Notify_Success(t *testing.T) {
 	encodeCount := atomic.Int32{}
 	decodeCount := atomic.Int32{}
 	mockC := &mockPoolClient{
-		encodeFunc: func(_ context.Context, v any) error {
+		encodeFunc: func(_ context.Context, v json.RawMessage) error {
 			encodeCount.Add(1)
 
-			_, ok := v.(*Notification)
-			require.True(t, ok, "Expected *Notification type")
-			// Note: ClientPool calls client.Notify which calls client.call with isNotify=true.
-			// The mock Encode doesn't know it's a notify, but the pool logic handles not calling Decode.
-			return nil // Notify encode succeeds
+			var request Request
+			require.NoError(t, json.Unmarshal(v, &request))
+			assert.True(t, request.IsNotification())
+			assert.Equal(t, "testNotify", request.Method)
+			// The notification is written without a follow-up Read.
+			return nil
 		},
 		decodeFunc: func(_ context.Context, _ any) error {
 			// Should not be called for Notify
@@ -451,7 +485,7 @@ func TestClientPool_Notify_Success(t *testing.T) {
 		},
 	}
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 	config := ClientPoolConfig{URI: "mock://"}
 
@@ -479,11 +513,11 @@ func TestClientPool_Notify_RetryableError(t *testing.T) {
 		currentDial := dialCount.Add(1)
 
 		if currentDial == 1 {
-			wg.Add(2)
+			wg.Add(1)
 		}
 
 		mockC := &mockPoolClient{
-			encodeFunc: func(_ context.Context, _ any) error {
+			encodeFunc: func(_ context.Context, _ json.RawMessage) error {
 				encodeCount.Add(1)
 
 				if currentDial == 1 {
@@ -510,7 +544,7 @@ func TestClientPool_Notify_RetryableError(t *testing.T) {
 			},
 		}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 
 	config := ClientPoolConfig{URI: "mock://", Retries: 1}
@@ -527,7 +561,7 @@ func TestClientPool_Notify_RetryableError(t *testing.T) {
 	assert.EqualValues(t, 2, encodeCount.Load(), "Encode count mismatch")
 	assert.EqualValues(t, 0, decodeCount.Load(), "Decode count mismatch")
 	assert.EqualValues(t, 2, dialCount.Load())
-	assert.EqualValues(t, 2, closeCount.Load())
+	assert.EqualValues(t, 1, closeCount.Load())
 }
 
 func TestClientPool_Notify_RetriesExceeded(t *testing.T) {
@@ -537,7 +571,7 @@ func TestClientPool_Notify_RetriesExceeded(t *testing.T) {
 
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
 		mockC := &mockPoolClient{
-			encodeFunc: func(_ context.Context, _ any) error {
+			encodeFunc: func(_ context.Context, _ json.RawMessage) error {
 				encodeCount.Add(1)
 				return persistentErr // Always fail encode
 			},
@@ -550,7 +584,7 @@ func TestClientPool_Notify_RetriesExceeded(t *testing.T) {
 			},
 		}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 
 	config := ClientPoolConfig{URI: "mock://", Retries: 1} // 1 retry = 2 attempts
@@ -610,7 +644,7 @@ func TestClientPool_ContextCancel_DuringCall(t *testing.T) {
 	encodeCtxDone := make(chan struct{})
 
 	mockC := &mockPoolClient{
-		encodeFunc: func(ctx context.Context, _ any) error {
+		encodeFunc: func(ctx context.Context, _ json.RawMessage) error {
 			close(encodeStarted)
 
 			select {
@@ -628,7 +662,7 @@ func TestClientPool_ContextCancel_DuringCall(t *testing.T) {
 		},
 	}
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 	config := ClientPoolConfig{URI: "mock://", MaxSize: 1}
 
@@ -679,7 +713,7 @@ func TestClientPool_IdleTimeout(t *testing.T) {
 			},
 		}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 
 	idleTime := 50 * time.Millisecond
@@ -704,7 +738,7 @@ func TestClientPool_IdleTimeout(t *testing.T) {
 
 	// Check if the client was closed (destroyed)
 	assert.Eventually(t, func() bool {
-		return closeCount.Load() == 2
+		return closeCount.Load() == 1
 	}, 2*idleTime, 5*time.Millisecond, "Client was not closed after idle timeout")
 
 	assert.EqualValues(t, 0, pool.pool.Stat().IdleResources(), "Idle resources should be 0 after cleanup")
@@ -733,7 +767,7 @@ func TestClientPool_IdleReaperReleasesUnexpired(t *testing.T) {
 
 	pool, err := NewClientPoolWithDialer(t.Context(), config, func(_ context.Context, _ string) (*TransportClient, error) {
 		mockC := &mockPoolClient{}
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	})
 	require.NoError(t, err)
 
@@ -778,7 +812,7 @@ func TestClientPool_MaxSize(t *testing.T) {
 
 		mockC := &mockPoolClient{}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 
 	config := ClientPoolConfig{URI: "mock://", MaxSize: maxSize}
@@ -840,7 +874,7 @@ func TestClientPool_Close(t *testing.T) {
 	var wg sync.WaitGroup
 
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		wg.Add(2)
+		wg.Add(1)
 
 		mockC := &mockPoolClient{
 			closeFunc: func() error {
@@ -852,7 +886,7 @@ func TestClientPool_Close(t *testing.T) {
 			},
 		}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 	config := ClientPoolConfig{URI: "mock://", MaxSize: 2}
 
@@ -880,7 +914,7 @@ func TestClientPool_Close(t *testing.T) {
 
 	wg.Wait()
 	assert.True(t, pool.closed, "Pool should be marked as closed")
-	assert.EqualValues(t, 4, closeCount.Load(), "Both clients should be closed")
+	assert.EqualValues(t, 2, closeCount.Load(), "Both clients should be closed")
 	assert.EqualValues(t, 0, pool.pool.Stat().TotalResources(), "Pool stats should be zero after close")
 
 	// Try acquiring after close
@@ -890,7 +924,7 @@ func TestClientPool_Close(t *testing.T) {
 
 	// Double close should be safe
 	pool.Close()
-	assert.EqualValues(t, 4, closeCount.Load(), "Close count should not increase on double close")
+	assert.EqualValues(t, 2, closeCount.Load(), "Close count should not increase on double close")
 }
 
 func TestClientPool_Reset(t *testing.T) {
@@ -905,9 +939,9 @@ func TestClientPool_Reset(t *testing.T) {
 		dialcount := dialCount.Add(1)
 		switch dialcount {
 		case 1:
-			wg1.Add(2)
+			wg1.Add(1)
 		case 2:
-			wg2.Add(2)
+			wg2.Add(1)
 		}
 
 		mockC := &mockPoolClient{
@@ -927,7 +961,7 @@ func TestClientPool_Reset(t *testing.T) {
 			},
 		}
 
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 	config := ClientPoolConfig{URI: "mock://", MaxSize: 2}
 
@@ -951,7 +985,7 @@ func TestClientPool_Reset(t *testing.T) {
 
 	wg1.Wait()
 	// Reset should destroy idle resources immediately
-	assert.EqualValues(t, 2, closeCount.Load(), "Idle client should be closed on Reset")
+	assert.EqualValues(t, 1, closeCount.Load(), "Idle client should be closed on Reset")
 	assert.EqualValues(t, 0, pool.pool.Stat().IdleResources())
 	// Acquired resources are not closed by Reset itself, but marked for destruction on release
 	assert.EqualValues(t, 1, pool.pool.Stat().AcquiredResources())
@@ -960,7 +994,7 @@ func TestClientPool_Reset(t *testing.T) {
 	// Release the acquired resource - it should now be destroyed
 	res2.Release()
 	wg2.Wait()
-	assert.EqualValues(t, 4, closeCount.Load(), "Acquired client should be closed on release after Reset")
+	assert.EqualValues(t, 2, closeCount.Load(), "Acquired client should be closed on release after Reset")
 	assert.EqualValues(t, 0, pool.pool.Stat().TotalResources(), "Pool should be empty after releasing post-Reset")
 
 	// Acquire again, should dial a new one
@@ -976,11 +1010,10 @@ func TestClientPool_CallBatch(t *testing.T) {
 	encodeCount := atomic.Int32{}
 	decodeCount := atomic.Int32{}
 	mockC := &mockPoolClient{
-		encodeFunc: func(_ context.Context, v any) error {
+		encodeFunc: func(_ context.Context, v json.RawMessage) error {
 			encodeCount.Add(1)
 
-			_, ok := v.(Batch[*Request])
-			require.True(t, ok, "Expected Batch[*Request] type")
+			assert.JSONEq(t, "[]", string(v))
 
 			return nil
 		},
@@ -995,7 +1028,7 @@ func TestClientPool_CallBatch(t *testing.T) {
 		},
 	}
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 	config := ClientPoolConfig{URI: "mock://"}
 
@@ -1014,11 +1047,10 @@ func TestClientPool_CallRaw(t *testing.T) {
 	encodeCount := atomic.Int32{}
 	decodeCount := atomic.Int32{}
 	mockC := &mockPoolClient{
-		encodeFunc: func(_ context.Context, v any) error {
+		encodeFunc: func(_ context.Context, v json.RawMessage) error {
 			encodeCount.Add(1)
 
-			_, ok := v.(json.RawMessage) // Raw calls pass json.RawMessage
-			require.True(t, ok, "Expected json.RawMessage type")
+			assert.JSONEq(t, "{}", string(v))
 
 			return nil
 		},
@@ -1033,7 +1065,7 @@ func TestClientPool_CallRaw(t *testing.T) {
 		},
 	}
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 	config := ClientPoolConfig{URI: "mock://"}
 
@@ -1051,7 +1083,7 @@ func TestClientPool_CallRaw(t *testing.T) {
 func TestClientPool_CallWithTimeout(t *testing.T) {
 	encodeStarted := make(chan struct{})
 	mockC := &mockPoolClient{
-		encodeFunc: func(ctx context.Context, _ any) error {
+		encodeFunc: func(ctx context.Context, _ json.RawMessage) error {
 			close(encodeStarted)
 
 			select {
@@ -1068,7 +1100,7 @@ func TestClientPool_CallWithTimeout(t *testing.T) {
 		},
 	}
 	dialFunc := func(_ context.Context, _ string) (*TransportClient, error) {
-		return NewTransportClient(mockC, mockC), nil
+		return NewTransportClientIO(mockC), nil
 	}
 	config := ClientPoolConfig{URI: "mock://"}
 
@@ -1094,7 +1126,7 @@ func TestPoolReusesConnectionForApplicationMessageTooLarge(t *testing.T) {
 			return json.Unmarshal([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"Message too large"}}`), v)
 		}}
 
-		return NewTransportClient(mock, mock), nil
+		return NewTransportClientIO(mock), nil
 	})
 	defer cleanup()
 
