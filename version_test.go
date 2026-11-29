@@ -2,6 +2,8 @@ package jsonrpc2
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"testing"
 
@@ -64,20 +66,20 @@ func TestVersion_UnmarshalJSON(t *testing.T) {
 			name:        "Invalid JSON syntax",
 			input:       `"2.0`, // Missing closing quote
 			expectErr:   true,
-			expectedErr: &json.SyntaxError{},
+			expectedErr: &jsontext.SyntacticError{},
 			expectValid: false,
 		},
 		{
 			name:        "Empty input",
 			input:       ``,
 			expectErr:   true,
-			expectedErr: &json.SyntaxError{},
+			expectedErr: &jsontext.SyntacticError{},
 			expectValid: false,
 		},
 		{
 			name:        "Null input",
 			input:       `null`,
-			expectErr:   true, // json.Unmarshal treats null as a valid string "null" initially
+			expectErr:   true,
 			expectedErr: ErrWrongProtocolVersion,
 			expectValid: false,
 		},
@@ -89,26 +91,16 @@ func TestVersion_UnmarshalJSON(t *testing.T) {
 
 			var v Version
 
-			err := json.Unmarshal([]byte(tc.input), &v)
+			err := jsonv2.Unmarshal([]byte(tc.input), &v)
 
 			if tc.expectErr {
-				require.Error(t, err, "Expected an error")
-
-				if tc.expectedErr != nil {
-					// json.SyntaxError is annoying to test
-					synErr := &json.SyntaxError{}
-					syntaxError := &json.SyntaxError{}
-
-					if errors.As(tc.expectedErr, &syntaxError) {
-						if errors.As(err, &synErr) {
-							return
-						}
-					}
-
-					assert.ErrorIs(t, err, tc.expectedErr, "Expected specific error")
+				if _, ok := errors.AsType[*jsontext.SyntacticError](tc.expectedErr); ok {
+					assert.ErrorAs(t, err, new(*jsontext.SyntacticError), "unmarshal %q", tc.input)
+				} else {
+					assert.ErrorIs(t, err, tc.expectedErr, "unmarshal %q", tc.input)
 				}
 			} else {
-				require.NoError(t, err, "Expected no error")
+				require.NoError(t, err, "unmarshal %q", tc.input)
 			}
 
 			assert.Equal(t, tc.expectValid, v.IsValid(), "Validity expectation mismatch")

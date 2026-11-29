@@ -9,6 +9,8 @@ import (
 // in JSON-RPC 2.0 requests and responses.
 const ProtocolVersion = "2.0"
 
+var quotedProtocolVersion = []byte(`"` + ProtocolVersion + `"`)
+
 // ErrWrongProtocolVersion identifies an incorrect version string or a server request
 // with a missing "jsonrpc" member.
 var ErrWrongProtocolVersion = errors.New("wrong protocol version for jsonrpc2")
@@ -43,8 +45,7 @@ func (v *Version) IsValid() bool {
 // On success, it marks the Version as valid (so [IsValid] returns true).
 func (v *Version) UnmarshalJSON(data []byte) error {
 	var str string
-	// Use the package-level Unmarshal
-	if err := Unmarshal(data, &str); err != nil {
+	if err := unmarshal(data, &str); err != nil {
 		// Handle JSON decoding errors (e.g., not a string, invalid syntax)
 		return fmt.Errorf("%w: expected string \"2.0\" (%w)", ErrDecoding, err)
 	}
@@ -65,8 +66,7 @@ func (v *Version) UnmarshalJSON(data []byte) error {
 // internal state ([IsValid]). This ensures that marshaled requests/responses
 // always include the correct protocol version string.
 func (v Version) MarshalJSON() ([]byte, error) { // Note: receiver is value type
-	// Use the package-level Marshal
-	buf, err := Marshal(ProtocolVersion) // Always marshal the constant "2.0"
+	buf, err := marshal(ProtocolVersion) // Always marshal the constant "2.0"
 	if err != nil {
 		// This should ideally not happen for a simple string marshal.
 		return nil, fmt.Errorf("%w: failed to marshal protocol version string (%w)", ErrEncoding, err)

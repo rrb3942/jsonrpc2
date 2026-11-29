@@ -41,9 +41,9 @@ var (
 //nolint:govet // Field order matches spec examples for clarity, not strict requirement.
 type Error struct {
 	present bool      // Internal flag to distinguish zero value from explicitly set error.
-	Code    int64     `json:"code"`                    // A number indicating the error type. Standard codes are predefined.
-	Message string    `json:"message"`                 // A string providing a short description of the error.
-	Data    ErrorData `json:"data,omitempty,omitzero"` // Optional additional information about the error.
+	Code    int64     `json:"code"`          // A number indicating the error type. Standard codes are predefined.
+	Message string    `json:"message"`       // A string providing a short description of the error.
+	Data    ErrorData `json:"data,omitzero"` // Optional additional information about the error.
 }
 
 // NewError creates a new [Error] instance with the specified code and message.
@@ -173,19 +173,15 @@ func (e Error) Error() string {
 // UnmarshalJSON implements the [encoding/json.Unmarshaler] interface.
 // This custom unmarshaler ensures that the internal flag is set
 // correctly when an Error object is successfully unmarshaled from JSON,
-// distinguishing it from a zero-value Error struct. It uses the package-level
-// [Unmarshal] function.
+// distinguishing it from a zero-value Error struct.
 func (e *Error) UnmarshalJSON(b []byte) error {
-	// Define a temporary struct matching the JSON structure.
-	// Use a pointer for ErrorData to detect its presence correctly.
 	var tmp struct {
-		Data    ErrorData `json:"data,omitempty"`
+		Data    ErrorData `json:"data"`
 		Message string    `json:"message"`
 		Code    int64     `json:"code"`
 	}
 
-	// Unmarshal into the temporary struct using the package-level Unmarshal func.
-	if err := Unmarshal(b, &tmp); err != nil {
+	if err := unmarshal(b, &tmp); err != nil {
 		return err // Return underlying unmarshal error
 	}
 

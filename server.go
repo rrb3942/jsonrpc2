@@ -52,10 +52,8 @@ var ErrUnknownScheme = errors.New("jsonrpc2: unknown scheme in uri")
 // each served by an [*RPCServer].
 // For HTTP, it sets up an [net/http.Server] using an [HTTPHandler].
 //
-// Use [NewServer] to create instances. Configuration options like custom
-// encoders/decoders ([NewEncoderFunc], [NewDecoderFunc], etc.), a [Binder],
-// HTTP timeouts, and the number of packet processing routines can be set
-// on the Server instance after creation.
+// Use [NewServer] to create instances. Configure limits, timeouts, a [Binder], and the number of packet
+// processing routines on the Server before serving.
 type Server struct {
 	// handler is the core [Handler] responsible for processing incoming RPC requests.
 	// This is mandatory and set via NewServer.
@@ -65,20 +63,6 @@ type Server struct {
 	// called just before an RPCServer starts processing requests for a connection or packet stream.
 	Binder Binder
 
-	// NewEncoder specifies the function to create a stream-based JSON encoder.
-	// Defaults to [NewEncoder].
-	NewEncoder NewEncoderFunc
-	// NewDecoder specifies the function to create a stream-based JSON decoder.
-	// Defaults to [NewDecoder].
-	NewDecoder NewDecoderFunc
-
-	// NewPacketEncoder specifies the function to create a packet-based JSON encoder.
-	// Defaults to [NewPacketEncoder]. Used by ServePacket.
-	NewPacketEncoder NewPacketEncoderFunc
-	// NewPacketDecoder specifies the function to create a packet-based JSON decoder.
-	// Defaults to [NewPacketDecoder]. Used by ServePacket.
-	NewPacketDecoder NewPacketDecoderFunc
-
 	// OnAcceptError, if non-nil, is called by [Server.Serve] once per temporary
 	// Accept error it retries, with the error and backoff delay, synchronously
 	// before waiting. It corresponds to the [http.Server.ErrorLog] message
@@ -87,6 +71,13 @@ type Server struct {
 	// and it may be called concurrently when Serve runs on multiple listeners.
 	// The default, nil, makes Serve retry silently.
 	OnAcceptError func(err error, delay time.Duration)
+
+	// MaxMessageSize bounds the bytes in a message, including leading whitespace
+	// on streams. Each packet routine holds a buffer of MaxMessageSize + 1
+	// bytes when the limit is positive. See [RPCServer.MaxMessageSize].
+	MaxMessageSize int64
+	// IdleTimeout is copied to each stream or packet [RPCServer].
+	IdleTimeout time.Duration
 
 	// HTTPReadTimeout sets the ReadHeaderTimeout for the internal http.Server
 	// when using ListenAndServe with an "http" scheme. Defaults to DefaultHTTPReadTimeout seconds.
@@ -101,8 +92,7 @@ type Server struct {
 }
 
 // NewServer creates a new [*Server] configured with the provided [Handler].
-// It initializes the server with default encoder/decoder functions (e.g., [NewEncoder]),
-// default HTTP timeouts, and a default number of packet processing routines based on CPU cores.
+// It initializes default HTTP timeouts and a default number of packet routines based on CPU cores.
 // These defaults can be overridden by modifying the fields of the returned Server instance
 // before calling listening methods like [Server.ListenAndServe] or [Server.Serve].
 //
@@ -121,11 +111,6 @@ func NewServer(handler Handler) *Server {
 	var server Server
 
 	server.handler = handler
-	// Set default encoder/decoder functions
-	server.NewEncoder = NewEncoder
-	server.NewDecoder = NewDecoder
-	server.NewPacketEncoder = NewPacketEncoder
-	server.NewPacketDecoder = NewPacketDecoder
 	// Set default timeouts
 	server.HTTPReadTimeout = time.Duration(DefaultHTTPReadTimeout) * time.Second
 	server.HTTPShutdownTimeout = time.Duration(DefaultHTTPShutdownTimeout) * time.Second
@@ -235,7 +220,7 @@ func (s *Server) listenAndServePacket(ctx context.Context, network, addr string)
 
 // listenAndServeHTTP is an internal helper that sets up and runs an [net/http.Server]
 // based on the provided URI. It configures an [HTTPHandler] with the Server's
-// settings (Handler, Binder, Encoders/Decoders) and uses the Server's HTTP timeouts.
+// settings (Handler, Binder, MaxBytes) and uses the Server's HTTP timeouts.
 // It handles graceful shutdown when the context is cancelled.
 func (s *Server) listenAndServeHTTP(ctx context.Context, uri *url.URL) error {
 	shutdownCtx, stop := context.WithCancel(ctx)
@@ -251,8 +236,7 @@ func (s *Server) listenAndServeHTTP(ctx context.Context, uri *url.URL) error {
 
 	handler := NewHTTPHandler(s.handler)
 	handler.Binder = s.Binder
-	handler.NewDecoder = s.NewDecoder
-	handler.NewEncoder = s.NewEncoder
+	handler.MaxBytes = s.MaxMessageSize
 
 	httpMux.Handle(path, handler)
 
@@ -294,7 +278,7 @@ const (
 // retrying after the deadline expires.
 //
 // For each accepted connection, it spawns a new goroutine running an [*RPCServer]
-// instance configured with the Server's stream-based [NewDecoderFunc] and [NewEncoderFunc].
+// instance on the accepted stream.
 // The connection's [net.Conn] is added to the request context via the [CtxNetConn] key.
 // If a [Binder] is configured on the Server, it is called for each new connection's RPCServer.
 // Serve does not limit concurrent connections. Callers who need a cap can wrap
@@ -354,9 +338,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		go func(connCtx context.Context, server *Server, conn net.Conn) {
 			defer wg.Done() // Decrement counter when goroutine finishes.
 
-			// Create a new RPCServer instance for this connection.
-			// Use the Server's configured decoder, encoder, and handler.
-			rpcServer := NewStreamServer(server.NewDecoder(conn), server.NewEncoder(conn), server.handler)
+			rpcServer := NewStreamServer(conn, server.handler)
+			rpcServer.MaxMessageSize = server.MaxMessageSize
+			rpcServer.IdleTimeout = server.IdleTimeout
 
 			// Create a context specific to this connection, adding the net.Conn.
 			// Use WithCancelCause for potential finer-grained shutdown reasons.
@@ -381,7 +365,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 //
 // It spawns multiple goroutines (controlled by [Server.PacketRoutines]) to read
 // and process packets concurrently. Each goroutine runs an [*RPCServer] instance
-// configured with the Server's packet-based [NewPacketDecoderFunc] and [NewPacketEncoderFunc].
+// sharing the packet connection.
 // The underlying [net.PacketConn] is added to the context via the [CtxNetPacketConn] key.
 // The sender's address for each packet is typically added to the request context
 // using the [CtxFromAddr] key.
@@ -413,7 +397,9 @@ func (s *Server) ServePacket(ctx context.Context, packetConn net.PacketConn) err
 			defer stop(nil)
 
 			// Create a new packet server
-			rpcServer := NewPacketServer(s.NewPacketDecoder(packetConn), s.NewPacketEncoder(packetConn), s.handler)
+			rpcServer := NewPacketServer(packetConn, s.handler)
+			rpcServer.MaxMessageSize = s.MaxMessageSize
+			rpcServer.IdleTimeout = s.IdleTimeout
 
 			if s.Binder != nil {
 				s.Binder.Bind(gctx, rpcServer, stop)

@@ -2,9 +2,14 @@ package jsonrpc2
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewParamsArray(t *testing.T) {
@@ -138,6 +143,18 @@ func TestParams_Unmarshal(t *testing.T) {
 			want:   &testStruct{A: 1, B: "hello"},
 		},
 		{
+			name:   "Case-sensitive object names",
+			params: NewParamsRaw(json.RawMessage(`{"a":1,"A":2,"B":"ignored"}`)),
+			target: new(testStruct),
+			want:   new(testStruct{A: 1}),
+		},
+		{
+			name:   "Duplicate object names",
+			params: NewParamsRaw(json.RawMessage(`{"a":1,"a":2}`)),
+			target: new(testStruct),
+			want:   new(testStruct{A: 2}),
+		},
+		{
 			name:   "Unmarshal Array",
 			params: Params{value: json.RawMessage(`[1, 2, 3]`)},
 			target: &[]int{},
@@ -147,13 +164,13 @@ func TestParams_Unmarshal(t *testing.T) {
 			name:    "Unmarshal Wrong Type",
 			params:  Params{value: json.RawMessage(`{"a": "not a number"}`)},
 			target:  &testStruct{},
-			wantErr: &json.UnmarshalTypeError{}, // Underlying json.Unmarshal error
+			wantErr: &jsonv2.SemanticError{},
 		},
 		{
 			name:    "Unmarshal Invalid JSON",
 			params:  Params{value: json.RawMessage(`{invalid`)},
 			target:  &testStruct{},
-			wantErr: &json.SyntaxError{}, // Underlying json.Unmarshal error
+			wantErr: &jsontext.SyntacticError{},
 		},
 		{
 			name:    "Not RawMessage",
@@ -180,43 +197,19 @@ func TestParams_Unmarshal(t *testing.T) {
 
 			err := tt.params.Unmarshal(tt.target)
 
-			//nolint:nestif //Testing logic can get complicated
-			if tt.wantErr != nil {
-				if err == nil {
-					t.Fatalf("Params.Unmarshal() error = %v, wantErr %v", err, tt.wantErr)
-				}
+			_, syntax := errors.AsType[*jsontext.SyntacticError](tt.wantErr)
+			_, semantic := errors.AsType[*jsonv2.SemanticError](tt.wantErr)
 
-				if !errors.Is(err, tt.wantErr) {
-					// json.SyntaxError is annoying to test
-					synErr := &json.SyntaxError{}
-					syntaxError := &json.SyntaxError{}
-
-					if errors.As(tt.wantErr, &syntaxError) {
-						if errors.As(err, &synErr) {
-							return
-						}
-					}
-
-					// json.UnmarshalTypeError is annoying to test
-					marErr := &json.UnmarshalTypeError{}
-					unmarshalTypeError := &json.UnmarshalTypeError{}
-
-					if errors.As(tt.wantErr, &unmarshalTypeError) {
-						if errors.As(err, &marErr) {
-							return
-						}
-					}
-
-					t.Fatalf("Params.Unmarshal() error = %v, wantErr %v", err, tt.wantErr)
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("Params.Unmarshal() unexpected error = %v", err)
-				}
-
-				if !reflect.DeepEqual(tt.target, tt.want) {
-					t.Errorf("Params.Unmarshal() got = %v, want %v", tt.target, tt.want)
-				}
+			switch {
+			case syntax:
+				assert.ErrorAs(t, err, new(*jsontext.SyntacticError), "Params.Unmarshal()")
+			case semantic:
+				assert.ErrorAs(t, err, new(*jsonv2.SemanticError), "Params.Unmarshal()")
+			case tt.wantErr == nil:
+				require.NoError(t, err, "Params.Unmarshal()")
+				assert.Equal(t, tt.want, tt.target, "Params.Unmarshal()")
+			default:
+				assert.ErrorIs(t, err, tt.wantErr, "Params.Unmarshal()")
 			}
 		})
 	}
@@ -261,12 +254,12 @@ func TestParams_UnmarshalJSON(t *testing.T) {
 		{"Valid Array", []byte(`[1, 2, 3]`), Params{value: json.RawMessage(`[1, 2, 3]`)}, nil},
 		{"Empty Object", []byte(`{}`), Params{value: json.RawMessage(`{}`)}, nil},
 		{"Empty Array", []byte(`[]`), Params{value: json.RawMessage(`[]`)}, nil},
-		{"Invalid JSON", []byte(`{invalid`), Params{}, &json.SyntaxError{}}, // Invalid json never makes to internal unmarshal
+		{"Invalid JSON", []byte(`{invalid`), Params{}, &jsontext.SyntacticError{}},
 		{"Not Object or Array (String)", []byte(`"string"`), Params{}, errInvalidParamDecode},
 		{"Not Object or Array (Number)", []byte(`123`), Params{}, errInvalidParamDecode},
 		{"Not Object or Array (Null)", []byte(`null`), Params{}, errInvalidParamDecode},
 		{"Not Object or Array (Bool)", []byte(`true`), Params{}, errInvalidParamDecode},
-		{"Empty Data", []byte(``), Params{}, &json.SyntaxError{}}, // Invalid json never makes it to internal unmarshal
+		{"Empty Data", []byte(``), Params{}, &jsontext.SyntacticError{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -274,37 +267,17 @@ func TestParams_UnmarshalJSON(t *testing.T) {
 
 			var p Params
 
-			err := json.Unmarshal(tt.data, &p)
+			err := jsonv2.Unmarshal(tt.data, &p)
 
-			if tt.wantErr != nil {
-				if err == nil {
-					t.Fatalf("UnmarshalJSON error = %v, wantErr %v", err, tt.wantErr)
-				}
-
-				if !errors.Is(err, tt.wantErr) {
-					// json.SyntaxError is annoying to test
-					synErr := &json.SyntaxError{}
-					syntaxError := &json.SyntaxError{}
-
-					if errors.As(tt.wantErr, &syntaxError) {
-						if errors.As(err, &synErr) {
-							return
-						}
-					}
-
-					t.Fatalf("UnmarshalJSON error type = %T, wantErr type %T (%v vs %v)", err, tt.wantErr, err, tt.wantErr)
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("UnmarshalJSON unexpected error = %v", err)
-				}
-				// Compare internal value directly for simplicity
-				gotRaw, gotOk := p.Value().(json.RawMessage)
-				wantRaw, wantOk := tt.want.Value().(json.RawMessage)
-
-				if gotOk != wantOk || string(gotRaw) != string(wantRaw) {
-					t.Errorf("UnmarshalJSON got = %v, want %v", p, tt.want)
-				}
+			_, syntax := errors.AsType[*jsontext.SyntacticError](tt.wantErr)
+			switch {
+			case syntax:
+				assert.ErrorAs(t, err, new(*jsontext.SyntacticError), "unmarshal %q", tt.data)
+			case tt.wantErr == nil:
+				require.NoError(t, err, "unmarshal %q", tt.data)
+				assert.Equal(t, tt.want.Value(), p.Value(), "unmarshal %q", tt.data)
+			default:
+				assert.ErrorIs(t, err, tt.wantErr, "unmarshal %q", tt.data)
 			}
 		})
 	}

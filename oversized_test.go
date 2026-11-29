@@ -17,12 +17,11 @@ import (
 )
 
 func TestOversizedStreamResponse(t *testing.T) {
-	dec := NewStreamDecoder(strings.NewReader(`{"jsonrpc":"2.0","method":"ping","id":1}`))
-	dec.SetLimit(16)
-
 	var output bytes.Buffer
 
-	server := NewStreamServer(dec, NewEncoder(&output), NewFuncHandler(testHandler))
+	body := strings.Repeat(" ", 65) + reqPingBody
+	server := NewStreamServer(serverTestStream{strings.NewReader(body), &output}, NewFuncHandler(testHandler))
+	server.MaxMessageSize = 64
 
 	var callbackErr error
 
@@ -50,9 +49,8 @@ func TestOversizedTCPPool(t *testing.T) {
 			}
 
 			go func() {
-				dec := NewStreamDecoder(conn)
-				dec.SetLimit(limit)
-				server := NewStreamServer(dec, NewEncoder(conn), NewFuncHandler(testHandler))
+				server := NewStreamServer(conn, NewFuncHandler(testHandler))
+				server.MaxMessageSize = limit
 				_ = server.Run(context.Background())
 			}()
 		}
@@ -111,38 +109,30 @@ func TestOversizedTCPPool(t *testing.T) {
 }
 
 func TestOversizedHTTPResponse(t *testing.T) {
-	for _, mode := range []string{"decoder", "maxbytes"} {
-		t.Run(mode, func(t *testing.T) {
-			handler := NewHTTPHandler(NewFuncHandler(testHandler))
-			if mode == "decoder" {
-				handler.NewDecoder = func(r io.Reader) Decoder { dec := NewStreamDecoder(r); dec.SetLimit(64); return dec }
-			} else {
-				handler.MaxBytes = 64
-			}
+	handler := NewHTTPHandler(NewFuncHandler(testHandler))
+	handler.MaxBytes = 64
 
-			server := httptest.NewServer(handler)
-			defer server.Close()
+	server := httptest.NewServer(handler)
+	defer server.Close()
 
-			body := `{"jsonrpc":"2.0","method":"ping","id":1,"params":["` + strings.Repeat("x", 128) + `"]}`
-			resp, err := http.Post(server.URL, "application/json", strings.NewReader(body))
-			require.NoError(t, err)
+	body := `{"jsonrpc":"2.0","method":"ping","id":1,"params":["` + strings.Repeat("x", 128) + `"]}`
+	resp, err := http.Post(server.URL, "application/json", strings.NewReader(body))
+	require.NoError(t, err)
 
-			defer resp.Body.Close()
+	defer resp.Body.Close()
 
-			assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
-			data, err := io.ReadAll(resp.Body)
-			require.NoError(t, err)
-			assert.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`, string(data))
+	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`, string(data))
 
-			bridge := NewHTTPBridge(server.URL)
+	bridge := NewHTTPBridge(server.URL)
 
-			client := NewTransportClient(bridge, bridge)
-			defer client.Close()
+	client := NewTransportClient(bridge, bridge)
+	defer client.Close()
 
-			rpcResp, err := client.Call(t.Context(), NewRequestWithParams(int64(1), "ping", NewParamsArray([]string{strings.Repeat("x", 128)})))
-			require.NoError(t, err)
-			require.NotNil(t, rpcResp)
-			assert.ErrorIs(t, rpcResp.Error, ErrMessageTooLarge)
-		})
-	}
+	rpcResp, err := client.Call(t.Context(), NewRequestWithParams(int64(1), "ping", NewParamsArray([]string{strings.Repeat("x", 128)})))
+	require.NoError(t, err)
+	require.NotNil(t, rpcResp)
+	assert.ErrorIs(t, rpcResp.Error, ErrMessageTooLarge)
 }

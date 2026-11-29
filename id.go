@@ -10,6 +10,8 @@ import (
 // an int64 or a json.Number representing an integer.
 var ErrIDNotANumber = errors.New("ID is not a number")
 
+var errInvalidIDType = fmt.Errorf("%w: invalid type for ID", ErrDecoding)
+
 // ID represents a JSON-RPC 2.0 request ID.
 //
 // According to the specification, an ID should be a String, a Number (floats discouraged), or Null (discouraged).
@@ -255,7 +257,7 @@ func (id *ID) UnmarshalJSON(data []byte) error {
 		id.present = true
 	case TypeString:
 		var str string
-		if err := Unmarshal(data, &str); err != nil {
+		if err := unmarshal(data, &str); err != nil {
 			return fmt.Errorf("%w: %w", ErrDecoding, err)
 		}
 
@@ -264,14 +266,14 @@ func (id *ID) UnmarshalJSON(data []byte) error {
 	case TypeNumber:
 		// Otherwise must be a number
 		var num json.Number
-		if err := Unmarshal(data, &num); err != nil {
+		if err := unmarshal(data, &num); err != nil {
 			return fmt.Errorf("%w: %w", ErrDecoding, err)
 		}
 
 		id.value = num
 		id.present = true
 	default:
-		return fmt.Errorf("%w: invalid type for ID", ErrDecoding)
+		return errInvalidIDType
 	}
 
 	return nil
@@ -287,7 +289,7 @@ func (id *ID) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 
-	buf, err := Marshal(id.value)
+	buf, err := marshal(id.value)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEncoding, err)
 	}

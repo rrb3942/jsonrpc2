@@ -14,7 +14,7 @@ var (
 )
 
 // Decoder defines the interface for decoding JSON-RPC messages.
-// It is used by [Client] and [Server] to process incoming JSON data.
+// It is used by [Client] to process incoming JSON data.
 //
 // A compatible implementation must handle standard JSON decoding, including
 // types like [json.Marshaler], [json.Unmarshaler], [json.RawMessage], and [json.Number].
@@ -35,10 +35,6 @@ type Decoder interface {
 	Unmarshal(data []byte, v any) error
 }
 
-// NewDecoderFunc defines the signature for functions that create a new [Decoder].
-// This allows customizing the decoder used by [Server] or [Client].
-type NewDecoderFunc func(r io.Reader) Decoder
-
 // StreamDecoder provides a stream-based [Decoder] implementation.
 // It reads JSON objects sequentially from an [io.Reader].
 // Use [NewStreamDecoder] to create instances.
@@ -52,11 +48,9 @@ type StreamDecoder struct {
 	t  time.Duration     // Idle timeout duration (0 means no timeout)
 }
 
-// NewDecoder creates a new [StreamDecoder] that reads from r.
-// This is the default [NewDecoderFunc] used by [Server] if no custom
-// function is provided.
+// NewDecoder creates a stream decoder.
 //
-//nolint:ireturn // Implements NewDecoderFunc interface.
+//nolint:ireturn // The client accepts custom decoders through this interface.
 func NewDecoder(r io.Reader) Decoder {
 	return NewStreamDecoder(r)
 }

@@ -14,7 +14,7 @@ import (
 type Request struct {
 	Jsonrpc Version `json:"jsonrpc"`
 	Method  string  `json:"method"`
-	Params  Params  `json:"params,omitzero,omitempty"`
+	Params  Params  `json:"params,omitzero"`
 	ID      ID      `json:"id,omitzero"`
 }
 

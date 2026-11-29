@@ -92,7 +92,7 @@ func (d *Data) Unmarshal(v any) error {
 	switch vt := d.value.(type) {
 	case json.RawMessage:
 		// Attempt to unmarshal the raw JSON into the provided variable v.
-		return Unmarshal(vt, v)
+		return unmarshal(vt, v)
 	case nil:
 		// If the internal value is nil (e.g., Data struct was zero value or held explicit nil)
 		return ErrEmptyData
@@ -114,7 +114,7 @@ func (d *Data) IsZero() bool {
 // UnmarshalJSON implements the [json.Unmarshaler] interface.
 func (d *Data) UnmarshalJSON(data []byte) error {
 	var raw json.RawMessage
-	if err := Unmarshal(data, &raw); err != nil {
+	if err := unmarshal(data, &raw); err != nil {
 		// This captures json syntax errors, etc.
 		return fmt.Errorf("failed to unmarshal into raw message: %w", err)
 	}
@@ -136,6 +136,5 @@ func (d *Data) MarshalJSON() ([]byte, error) {
 	}
 
 	// Marshal the stored value (which could be nil, json.RawMessage, or something else).
-	// The package-level Marshal handles nil correctly (outputs "null").
-	return Marshal(d.value)
+	return marshal(d.value)
 }

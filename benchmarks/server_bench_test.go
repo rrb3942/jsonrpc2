@@ -9,12 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strconv"
 	"testing"
 	"time"
 
-	"github.com/bytedance/sonic"
 	jrpc "github.com/rrb3942/jsonrpc2"
 )
 
@@ -24,38 +22,6 @@ var handler = jrpc.NewFuncHandler(func(_ context.Context, req *jrpc.Request) (an
 	paramsLen = len(req.Params.RawMessage())
 	return "record handled", nil
 })
-
-func withJSONLibraries(b *testing.B, bench func(*testing.B)) {
-	b.Helper()
-	b.Run("lib=std", bench)
-	b.Run("lib=sonic", func(b *testing.B) {
-		unmarshal, marshal := jrpc.Unmarshal, jrpc.Marshal
-		newDecoder, newEncoder := jrpc.NewJSONDecoder, jrpc.NewJSONEncoder
-		b.Cleanup(func() {
-			jrpc.Unmarshal, jrpc.Marshal = unmarshal, marshal
-			jrpc.NewJSONDecoder, jrpc.NewJSONEncoder = newDecoder, newEncoder
-		})
-
-		jrpc.Unmarshal = sonic.ConfigDefault.Unmarshal
-		jrpc.Marshal = sonic.ConfigDefault.Marshal
-		jrpc.NewJSONDecoder = func(r io.Reader) jrpc.JSONDecoder { return sonic.ConfigDefault.NewDecoder(r) }
-		jrpc.NewJSONEncoder = func(w io.Writer) jrpc.JSONEncoder {
-			return sonic.Config{NoEncoderNewline: true}.Froze().NewEncoder(w)
-		}
-
-		for _, typ := range []reflect.Type{
-			reflect.TypeFor[jrpc.Request](),
-			reflect.TypeFor[[]json.RawMessage](),
-			reflect.TypeFor[jrpc.Response](),
-			reflect.TypeFor[[]any](),
-		} {
-			if err := sonic.Pretouch(typ); err != nil {
-				b.Fatalf("sonic.Pretouch(%v): %v", typ, err)
-			}
-		}
-		bench(b)
-	})
-}
 
 type discardResponse struct {
 	header http.Header
@@ -76,7 +42,7 @@ func (w *discardResponse) Write(p []byte) (int, error) {
 }
 
 func BenchmarkHTTPBatch(b *testing.B) {
-	withJSONLibraries(b, func(b *testing.B) {
+	b.Run("lib=std", func(b *testing.B) {
 		for _, shape := range []struct {
 			method string
 			params json.RawMessage
@@ -101,11 +67,7 @@ func BenchmarkHTTPBatch(b *testing.B) {
 
 func benchmarkHTTP(b *testing.B, payload []byte, n int) {
 	h := jrpc.NewHTTPHandler(handler)
-	h.NewDecoder = func(r io.Reader) jrpc.Decoder {
-		dec := jrpc.NewStreamDecoder(r)
-		dec.SetLimit(64 << 20)
-		return dec
-	}
+	h.MaxBytes = 64 << 20
 
 	reader := bytes.NewReader(payload)
 	req := httptest.NewRequestWithContext(b.Context(), http.MethodPost, "/", reader)
@@ -152,8 +114,13 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+type streamConn struct {
+	io.Reader
+	io.Writer
+}
+
 func BenchmarkStream(b *testing.B) {
-	withJSONLibraries(b, func(b *testing.B) {
+	b.Run("lib=std", func(b *testing.B) {
 		for _, shape := range []struct {
 			name    string
 			payload []byte
@@ -167,7 +134,7 @@ func BenchmarkStream(b *testing.B) {
 				stream := bytes.Repeat(append(bytes.Clone(shape.payload), '\n'), messages)
 				ctx := b.Context()
 				run := func(w io.Writer) {
-					server := jrpc.NewStreamServer(jrpc.NewStreamDecoder(bytes.NewReader(stream)), jrpc.NewEncoder(w), handler)
+					server := jrpc.NewStreamServer(streamConn{bytes.NewReader(stream), w}, handler)
 					server.NoRoutines = true
 					server.SerialBatch = true
 					if err := server.Run(ctx); !errors.Is(err, io.EOF) {
@@ -220,7 +187,7 @@ func (*packetConn) SetReadDeadline(time.Time) error  { return nil }
 func (*packetConn) SetWriteDeadline(time.Time) error { return nil }
 
 func BenchmarkPacket(b *testing.B) {
-	withJSONLibraries(b, func(b *testing.B) {
+	b.Run("lib=std", func(b *testing.B) {
 		for _, shape := range []struct {
 			name    string
 			payload []byte
@@ -237,7 +204,7 @@ func BenchmarkPacket(b *testing.B) {
 				}
 				ctx := b.Context()
 				run := func(conn *packetConn) {
-					server := jrpc.NewPacketServer(jrpc.NewPacketConnDecoder(conn), jrpc.NewPacketEncoder(conn), handler)
+					server := jrpc.NewPacketServer(conn, handler)
 					server.NoRoutines = true
 					server.SerialBatch = true
 					if err := server.Run(ctx); !errors.Is(err, net.ErrClosed) {

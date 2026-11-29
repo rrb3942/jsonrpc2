@@ -21,10 +21,10 @@ var (
 //
 //nolint:govet // We want order to match spec examples, even if not required.
 type Response struct {
-	Jsonrpc Version `json:"jsonrpc"`                   // Specifies the JSON-RPC version ("2.0").
-	Result  Result  `json:"result,omitempty,omitzero"` // The result of the method invocation, if successful. Omitted if an error occurred.
-	Error   Error   `json:"error,omitempty,omitzero"`  // An error object if an error occurred during invocation. Omitted if successful.
-	ID      ID      `json:"id"`                        // Must be the same as the request ID. Should be null if the request ID could not be determined (e.g., parse error).
+	Jsonrpc Version `json:"jsonrpc"`         // Specifies the JSON-RPC version ("2.0").
+	Result  Result  `json:"result,omitzero"` // The result of the method invocation, if successful. Omitted if an error occurred.
+	Error   Error   `json:"error,omitzero"`  // An error object if an error occurred during invocation. Omitted if successful.
+	ID      ID      `json:"id"`              // Must be the same as the request ID. Should be null if the request ID could not be determined (e.g., parse error).
 }
 
 // NewResponseWithResult creates a successful response for a given request ID and result.

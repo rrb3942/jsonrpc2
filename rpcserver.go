@@ -1,12 +1,15 @@
 package jsonrpc2
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 const (
@@ -16,9 +19,7 @@ const (
 
 // RPCServer represents a single JSON-RPC 2.0 server instance that handles requests
 // and notifications over a specific transport (like a single network connection or
-// packet stream). It reads requests using an internal decoder (wrapping [Decoder] or
-// [PacketDecoder]), processes them using the configured [Handler], and writes
-// responses using an internal encoder (wrapping [Encoder] or [PacketEncoder]).
+// packet stream). It scans requests, dispatches them to its [Handler], and writes responses.
 //
 // Instances are typically created by a [Server] for each incoming connection or
 // managed manually for specific use cases. Use constructor functions like
@@ -50,163 +51,44 @@ const (
 //   - [CtxFromAddr]: For packet-based servers ([NewPacketServer]), the sender's [net.Addr].
 //   - Other values from the parent context passed to [RPCServer.Run].
 type RPCServer struct {
-	// Callbacks provides hooks for customizing server behavior on events like errors or panics.
-	// See the [Callbacks] type documentation for details on available hooks.
-	Callbacks Callbacks
-	decoder   PacketDecoder // Internal decoder (stream or packet).
-	// Handler is the core logic implementation for processing JSON-RPC requests.
-	// This field is mandatory and must be non-nil.
-	Handler Handler
-	encoder PacketEncoder // Internal encoder (stream or packet).
-	// MaxBatch limits the number of elements in a batch. A nonpositive value allows any size.
-	MaxBatch int
-	// SerialBatch controls whether requests within a JSON-RPC batch array ([])
-	// are processed sequentially (true) or concurrently using goroutines (false).
-	// Default is false (concurrent).
-	SerialBatch bool
-	// NoRoutines controls whether each incoming request or batch is processed
-	// synchronously within the main server loop (true) or in its own goroutine (false).
-	// Default is false (use goroutines).
-	NoRoutines bool
-	// WaitOnClose determines the shutdown behavior when Run exits.
-	// If true, Run waits for all active request goroutines to complete before returning.
-	// If false (default), it signals cancellation to active handlers immediately
-	// via the context passed to Handle, and then waits.
-	WaitOnClose bool
-	// RejectNotifications returns Invalid Request for valid notifications without dispatching them.
+	Callbacks   Callbacks
+	packet      net.PacketConn
+	stream      io.ReadWriter
+	Handler     Handler
+	closeStream func() error
+	responseBuf []byte
+	// IdleTimeout bounds each read and write. A nonpositive value disables it.
+	IdleTimeout time.Duration
+	MaxBatch    int
+	// MaxMessageSize includes leading whitespace on streams. A nonpositive
+	// value leaves streams unlimited and selects DefaultPacketBufferSize for
+	// packets. Each packet routine holds a read buffer of MaxMessageSize + 1
+	// bytes when a positive limit is set. Limits near math.MaxInt64 cannot be
+	// allocated for packet transports.
+	MaxMessageSize      int64
+	writeMu             sync.Mutex
+	SerialBatch         bool
+	NoRoutines          bool
+	WaitOnClose         bool
 	RejectNotifications bool
 }
 
-// newRPCServer is an internal helper to create RPCServer instances,
-// handling the wrapping of stream/packet encoders/decoders.
-func newRPCServer(d, e any, handler Handler) *RPCServer {
-	var dec PacketDecoder
-
-	var enc PacketEncoder
-
-	switch v := d.(type) {
-	case Decoder:
-		dec = &decoderShim{v}
-	case PacketDecoder:
-		dec = v
+// NewStreamServer serves JSON-RPC requests on a byte stream such as a TCP connection.
+func NewStreamServer(rw io.ReadWriter, handler Handler) *RPCServer {
+	rp := &RPCServer{stream: rw, Handler: handler, Callbacks: Callbacks{OnHandlerPanic: DefaultOnHandlerPanic}}
+	if closer, ok := rw.(io.Closer); ok {
+		rp.closeStream = sync.OnceValue(closer.Close)
 	}
-
-	switch v := e.(type) {
-	case Encoder:
-		enc = &encoderShim{v}
-	case PacketEncoder:
-		enc = v
-	}
-
-	rp := &RPCServer{decoder: dec, encoder: enc, Handler: handler}
-	rp.Callbacks.OnHandlerPanic = DefaultOnHandlerPanic
 
 	return rp
 }
 
-// NewStreamServer creates a new [*RPCServer] configured to operate over a
-// stream-oriented transport (like TCP or Unix sockets) using the provided
-// [Decoder] and [Encoder]. The handler is used to process incoming requests.
-//
-// Example:
-//
-//	conn, err := net.Dial("tcp", "localhost:9090")
-//	// ... handle error ...
-//	defer conn.Close()
-//
-//	mux := jsonrpc2.NewMethodMux()
-//	// ... register methods on mux ...
-//
-//	server := jsonrpc2.NewStreamServer(jsonrpc2.NewDecoder(conn), jsonrpc2.NewEncoder(conn), mux)
-//	// server.NoRoutines = true // Optional configuration
-//
-//	// Run the server (typically managed by a jsonrpc2.Server)
-//	// err = server.Run(context.Background())
-//	// ... handle error ...
-func NewStreamServer(d Decoder, e Encoder, handler Handler) *RPCServer {
-	return newRPCServer(d, e, handler)
+// NewPacketServer serves JSON-RPC requests carried in individual datagrams.
+func NewPacketServer(conn net.PacketConn, handler Handler) *RPCServer {
+	return &RPCServer{packet: conn, Handler: handler, Callbacks: Callbacks{OnHandlerPanic: DefaultOnHandlerPanic}}
 }
 
-// NewStreamServerFromIO creates a new [*RPCServer] configured for stream-oriented
-// transports, using the provided [io.ReadWriter] (like a [net.Conn]).
-// It automatically wraps rw with the default stream [NewDecoder] and [NewEncoder].
-//
-// Example:
-//
-//	conn, err := net.Dial("tcp", "localhost:9090")
-//	// ... handle error ...
-//	defer conn.Close()
-//
-//	mux := jsonrpc2.NewMethodMux()
-//	// ... register methods on mux ...
-//
-//	server := jsonrpc2.NewStreamServerFromIO(conn, mux)
-//	// Run the server...
-func NewStreamServerFromIO(rw io.ReadWriter, handler Handler) *RPCServer {
-	return NewStreamServer(NewDecoder(rw), NewEncoder(rw), handler)
-}
-
-// NewPacketServer creates a new [*RPCServer] configured to operate over a
-// packet-oriented transport (like UDP or Unix datagram sockets) using the provided
-// [PacketDecoder] and [PacketEncoder]. The handler processes incoming requests.
-//
-// Example:
-//
-//	conn, err := net.ListenPacket("udp", ":9091")
-//	// ... handle error ...
-//	defer conn.Close()
-//
-//	mux := jsonrpc2.NewMethodMux()
-//	// ... register methods on mux ...
-//
-//	decoder := jsonrpc2.NewPacketDecoder(conn)
-//	encoder := jsonrpc2.NewPacketEncoder(conn)
-//	server := jsonrpc2.NewPacketServer(decoder, encoder, mux)
-//	// Run the server...
-//	err := server.Runc(ctx)
-func NewPacketServer(d PacketDecoder, e PacketEncoder, handler Handler) *RPCServer {
-	return newRPCServer(d, e, handler)
-}
-
-// NewRPCServerFromPacket creates a new [*RPCServer] configured for packet-oriented
-// transports, using the provided [net.PacketConn].
-// It automatically wraps rw with the default [NewPacketDecoder] and [NewPacketEncoder].
-//
-// Example:
-//
-//	conn, err := net.ListenPacket("udp", ":9091")
-//	// ... handle error ...
-//	defer conn.Close()
-//
-//	mux := jsonrpc2.NewMethodMux()
-//	// ... register methods on mux ...
-//
-//	server := jsonrpc2.NewRPCServerFromPacket(conn, mux)
-//	// Run the server...
-func NewRPCServerFromPacket(rw net.PacketConn, handler Handler) *RPCServer {
-	return NewPacketServer(NewPacketDecoder(rw), NewPacketEncoder(rw), handler)
-}
-
-// handleRequest processes a single raw JSON-RPC request message.
-// It validates the request before calling the handler and returns nil for accepted notifications.
-// It handles panics from the handler and converts errors and results into Response objects.
-func (rp *RPCServer) handleRequest(ctx context.Context, rpc json.RawMessage) (res any) {
-	var req Request
-
-	err := rp.decoder.Unmarshal(rpc, &req)
-	if err == nil {
-		err = checkRequestMembers(rpc)
-		if err == nil && !req.Jsonrpc.IsValid() {
-			err = errRequestVersion
-		}
-	}
-
-	if err != nil {
-		rp.Callbacks.runOnDecodingError(ctx, rpc, err)
-
-		return &Response{ID: NewNullID(), Error: ErrInvalidRequest.WithData(err.Error())}
-	}
-
+func (rp *RPCServer) dispatch(ctx context.Context, req *Request) (res any) {
 	if rp.RejectNotifications && req.IsNotification() {
 		return NewResponseError(ErrInvalidRequest.WithData(notificationRejectedErrorData))
 	}
@@ -216,11 +98,11 @@ func (rp *RPCServer) handleRequest(ctx context.Context, rpc json.RawMessage) (re
 		if r := recover(); r != nil {
 			res = req.ResponseWithError(ErrInternalError)
 
-			rp.Callbacks.runOnHandlerPanic(ctx, &req, r)
+			rp.Callbacks.runOnHandlerPanic(ctx, req, r)
 		}
 	}()
 
-	result, err := rp.Handler.Handle(ctx, &req)
+	result, err := rp.Handler.Handle(ctx, req)
 
 	if req.IsNotification() {
 		return nil
@@ -245,290 +127,231 @@ func (rp *RPCServer) handleRequest(ctx context.Context, rpc json.RawMessage) (re
 	return req.ResponseWithResult(result)
 }
 
-// runRequest handles a single JSON object request.
-// It calls handleRequest and sends the response if one is generated.
-func (rp *RPCServer) runRequest(ctx context.Context, r json.RawMessage, from net.Addr) {
-	if resp := rp.handleRequest(ctx, r); resp != nil {
-		if err := rp.encoder.EncodeTo(ctx, resp, from); err != nil {
+func (rp *RPCServer) sendResponse(ctx, transportCtx context.Context, resp any, from net.Addr) {
+	if resp != nil {
+		if err := rp.writeResponse(transportCtx, resp, from); err != nil {
 			rp.Callbacks.runOnEncodingError(ctx, resp, err)
 		}
 	}
 }
 
-// runRequests handles a JSON array (batch) of requests.
-// It rejects empty or oversized batches. Otherwise, it processes requests serially or concurrently
-// based on the SerialBatch and NoRoutines settings. Finally, it sends back any
-// generated responses as a JSON array.
-func (rp *RPCServer) runRequests(ctx context.Context, raw json.RawMessage, from net.Addr) {
-	var objs []json.RawMessage
+func (rp *RPCServer) runBatch(ctx, transportCtx context.Context, msg message) {
+	count := len(msg.spans)
 
-	var resps []any
-
-	// Split into individual objects
-	err := rp.decoder.Unmarshal(raw, &objs)
-	if err != nil {
-		rp.Callbacks.runOnDecodingError(ctx, raw, err)
-
-		_ = rp.encoder.EncodeTo(ctx, &Response{ID: NewNullID(), Error: ErrInvalidRequest.WithData(err.Error())}, from)
-
-		return
-	}
-
-	overLimit := rp.MaxBatch > 0 && len(objs) > rp.MaxBatch
-	if len(objs) == 0 || overLimit {
+	overLimit := rp.MaxBatch > 0 && count > rp.MaxBatch
+	if count == 0 || overLimit {
 		rpcErr := ErrInvalidRequest
 		if overLimit {
 			rpcErr = rpcErr.WithData(batchLimitErrorData)
 		}
 
-		resp := NewResponseError(rpcErr)
-		if err := rp.encoder.EncodeTo(ctx, resp, from); err != nil {
-			rp.Callbacks.runOnEncodingError(ctx, resp, err)
-		}
+		rp.sendResponse(ctx, transportCtx, NewResponseError(rpcErr), msg.from)
 
 		return
 	}
 
-	resps = make([]any, 0, len(objs))
-
-	if len(objs) == 1 || rp.SerialBatch {
-		for _, jReq := range objs {
-			resp := rp.handleRequest(ctx, jReq)
-
-			if resp != nil {
+	resps := make([]any, 0, count)
+	if count == 1 || rp.SerialBatch {
+		for i := range count {
+			if resp := rp.handleSpan(ctx, msg.raw, &msg.spans[i], true); resp != nil {
 				resps = append(resps, resp)
 			}
 		}
 	} else {
-		var wg sync.WaitGroup
+		var (
+			wg     sync.WaitGroup
+			respMu sync.Mutex
+		)
 
-		var respMu sync.Mutex
-
-		for _, jReq := range objs {
-			wg.Add(1)
-
-			go func(gctx context.Context, jr json.RawMessage) {
-				defer wg.Done()
-
-				if res := rp.handleRequest(gctx, jr); res != nil {
+		for i := range count {
+			wg.Go(func() {
+				if resp := rp.handleSpan(ctx, msg.raw, &msg.spans[i], true); resp != nil {
 					respMu.Lock()
-					defer respMu.Unlock()
 
-					resps = append(resps, res)
+					resps = append(resps, resp)
+					respMu.Unlock()
 				}
-			}(ctx, jReq)
+			})
 		}
 
 		wg.Wait()
 	}
 
 	if len(resps) > 0 {
-		if err := rp.encoder.EncodeTo(ctx, resps, from); err != nil {
-			rp.Callbacks.runOnEncodingError(ctx, resps, err)
-		}
+		rp.sendResponse(ctx, transportCtx, resps, msg.from)
 	}
 }
 
-// run determines if the incoming message is a single request or a batch
-// and dispatches it to runRequest or runRequests accordingly.
-// It adds CtxFromAddr to the context.
-func (rp *RPCServer) run(ctx context.Context, buf json.RawMessage, from net.Addr) {
+func (rp *RPCServer) runMessage(ctx, transportCtx context.Context, msg message) {
 	// Add sender address to context if available (primarily for packet servers).
-	if from != nil {
-		ctx = context.WithValue(ctx, CtxFromAddr, from)
+	if msg.from != nil {
+		ctx = context.WithValue(ctx, CtxFromAddr, msg.from)
 	}
 
-	switch HintType(buf) {
-	case TypeArray:
-		rp.runRequests(ctx, buf, from)
-	case TypeObject:
-		rp.runRequest(ctx, buf, from)
-	default:
-		// Invalid JSON structure (neither object nor array).
-		// Send a Parse Error response.
-		resp := NewResponseError(ErrParseError)
-		if err := rp.encoder.EncodeTo(ctx, resp, from); err != nil {
-			rp.Callbacks.runOnEncodingError(ctx, resp, err)
+	if msg.batch {
+		rp.runBatch(ctx, transportCtx, msg)
+
+		return
+	}
+
+	if len(msg.spans) == 0 {
+		rp.sendResponse(ctx, transportCtx, NewResponseError(ErrParseError), msg.from)
+		rp.Callbacks.runOnDecodingError(ctx, bytes.Trim(msg.raw, jsonWhitespace), ErrParseError)
+
+		return
+	}
+
+	rp.sendResponse(ctx, transportCtx, rp.handleSpan(ctx, msg.raw, &msg.spans[0], false), msg.from)
+}
+
+func (rp *RPCServer) handleSpan(ctx context.Context, raw []byte, element *span, batch bool) any {
+	if err := element.validationError(); err != nil {
+		elementRaw := element.bytes(raw, 0)
+		if batch {
+			// A retained callback argument should pin only this element.
+			elementRaw = bytes.Clone(elementRaw)
 		}
-		// Also notify via callback if configured.
-		rp.Callbacks.runOnDecodingError(ctx, buf, ErrParseError)
+
+		rp.Callbacks.runOnDecodingError(ctx, elementRaw, err)
+
+		return NewResponseError(ErrInvalidRequest.WithData(err.Error()))
 	}
+
+	if batch {
+		return rp.dispatch(ctx, element.request(bytes.Clone(element.bytes(raw, 0)), element.start))
+	}
+
+	return rp.dispatch(ctx, element.request(raw, 0))
 }
 
-// Close attempts to close the underlying decoder and encoder if they implement [io.Closer].
-// This is typically used to release resources like network connections or files
-// associated with the transport. Errors from closing both are joined together.
+// Close closes the underlying transport when it supports closing.
 func (rp *RPCServer) Close() error {
-	var err error
-
-	// Close decoder if possible.
-	if dc, ok := rp.decoder.(io.Closer); ok {
-		err = dc.Close()
+	if rp.packet != nil {
+		return rp.packet.Close()
 	}
 
-	// Close encoder if possible, joining errors.
-
-	if ec, ok := rp.encoder.(io.Closer); ok {
-		err = errors.Join(err, ec.Close())
+	if rp.closeStream != nil {
+		return rp.closeStream()
 	}
 
-	return err
+	return nil
 }
 
-// exit closes the server and reports the result to OnExit, even if Run was skipped.
+// exit reports the end of a bound server even if its context canceled before Run.
 func (rp *RPCServer) exit(ctx context.Context, err error) error {
-	// Join the initial error, the caller's context error (nil while active), and the close error.
 	err = errors.Join(err, ctx.Err(), rp.Close())
 	rp.Callbacks.runOnExit(ctx, err)
 
 	return err
 }
 
-// Run starts the main loop of the RPC server. It continuously reads messages
-// from the decoder, processes them, and sends responses via the encoder.
-//
-// It blocks until the provided context `ctx` is cancelled, an unrecoverable error
-// occurs during decoding (like [io.EOF] or a connection error), or a fatal
-// JSON syntax error is encountered on a stream-based transport.
-//
-// Error Handling:
-//   - [io.EOF] or context cancellation errors generally indicate a clean shutdown
-//     and are returned after cleanup.
-//   - JSON syntax errors ([json.SyntaxError]): A JSON-RPC Parse Error response is sent.
-//     For stream-based decoders, Run returns immediately as the stream state is uncertain.
-//     For packet-based decoders, Run continues processing subsequent packets.
-//   - If a stream decoder returns an empty value without an error, Run sends a
-//     JSON-RPC Parse Error response and returns [ErrParseError].
-//   - JSON type errors ([json.UnmarshalTypeError]): A JSON-RPC Invalid Request error
-//     response is sent. Run continues processing as the stream/packet state is likely recoverable.
-//   - [ErrJSONTooLarge]: A Message too large response is sent best-effort for streams and
-//     for packets with a known sender address.
-//     Run returns for stream decoders and continues with the next datagram for non-stream (packet) decoders.
-//   - For the default [PacketConnDecoder], other errors decoding a received datagram
-//     produce a JSON-RPC Parse Error response and Run continues with the next packet.
-//   - Other decoding errors: Run returns the error.
-//
-// Shutdown:
-// When Run exits, it performs cleanup:
-//  1. Waits for active goroutines according to `WaitOnClose`.
-//  2. Cancels the internal server context (`sctx`).
-//  3. Calls [RPCServer.Close] to close the underlying encoder/decoder if possible.
-//  4. Calls the [Callbacks.OnExit] callback.
-//  5. Returns any error encountered during shutdown or the initial error causing exit, joined together.
-func (rp *RPCServer) Run(ctx context.Context) (err error) {
+// Run reads and processes requests until cancellation, a transport error, or a
+// fatal stream error. A malformed or oversized datagram receives an error reply
+// and processing continues. With WaitOnClose, Run waits for active handlers
+// before canceling them and closing the transport. Otherwise it cancels them
+// before waiting. Run calls [Callbacks.OnExit] after cleanup.
+func (rp *RPCServer) Run(ctx context.Context) error {
+	return rp.run(ctx, nil)
+}
+
+func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) {
 	var wg sync.WaitGroup
 
-	// Create an internal context derived from the input context.
-	// Add the RPCServer instance to this context.
-	sctx, stop := context.WithCancel(context.WithValue(ctx, CtxRPCServer, rp))
+	transportCtx, stopTransport := context.WithCancel(ctx)
+	sctx, stopHandlers := context.WithCancel(context.WithValue(transportCtx, CtxRPCServer, rp))
+	stopInterrupt := context.AfterFunc(transportCtx, rp.interrupt)
 
-	// Defer cleanup actions.
 	defer func() {
-		// Manage shutdown sequence based on WaitOnClose.
-		if rp.WaitOnClose {
-			wg.Wait() // Wait for handlers first.
-			stop()    // Then cancel context.
-		} else {
-			stop()    // Cancel context first.
-			wg.Wait() // Then wait for handlers.
+		if !rp.WaitOnClose {
+			stopTransport()
 		}
 
-		err = rp.exit(ctx, err) // Pass original context.
+		wg.Wait()
+		stopInterrupt()
+		stopHandlers()
+		stopTransport()
+
+		err = rp.exit(ctx, err)
 	}()
 
-	_, stream := rp.decoder.(*decoderShim)
-
-	// Main loop: Read and process messages.
-	for {
-		var from net.Addr
-
-		var buf json.RawMessage
-
-		// Decode the next message. DecodeFrom handles context cancellation/timeouts internally.
-		from, err = rp.decoder.DecodeFrom(sctx, &buf)
-		if err != nil {
-			if errors.Is(err, ErrJSONTooLarge) {
-				if stream || from != nil {
-					_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrMessageTooLarge), from)
-				}
-
-				rp.Callbacks.runOnDecodingError(sctx, buf, err)
-
-				if stream {
-					return
-				}
-
-				err = nil
-
-				continue
-			}
-
-			var syntaxError *json.SyntaxError
-			// Handle specific JSON parsing errors.
-			if errors.As(err, &syntaxError) {
-				// Send Parse Error response.
-				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrParseError.WithData(err.Error())), from) // Use sctx for encoding attempt.
-				rp.Callbacks.runOnDecodingError(sctx, buf, err)
-
-				// For stream decoders, a syntax error corrupts the stream, so we must exit.
-				if stream {
-					return // Return the syntax error.
-				}
-				// For packet decoders, we can potentially recover and process the next packet.
-				err = nil // Clear error to continue loop.
-
-				continue
-			}
-
-			var unmarshalTypeError *json.UnmarshalTypeError
-			if errors.As(err, &unmarshalTypeError) {
-				// Send Invalid Request error response.
-				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrInvalidRequest.WithData(err.Error())), from)
-				rp.Callbacks.runOnDecodingError(sctx, buf, err)
-
-				// Type errors usually don't corrupt the stream/packet flow, so continue.
-				err = nil // Clear error to continue loop.
-
-				continue
-			}
-
-			if _, ok := errors.AsType[malformedDatagramError](err); ok {
-				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrParseError), from)
-				rp.Callbacks.runOnDecodingError(sctx, buf, err)
-				err = nil
-
-				continue
-			}
-
-			// For other errors (EOF, context cancelled, connection closed, etc.), exit the loop.
-			return // Return the error that caused the exit.
+	waitBeforeParseError := func() {
+		// Give earlier frames a chance to reply before the terminal error
+		// while still signaling shutdown to handlers.
+		if !rp.WaitOnClose {
+			stopHandlers()
 		}
 
-		// An empty stream decode may leave the input unchanged. Packet decoders
-		// can continue because each read consumes a packet.
-		if len(buf) == 0 {
-			if stream {
-				_ = rp.encoder.EncodeTo(sctx, NewResponseError(ErrParseError), from)
-				rp.Callbacks.runOnDecodingError(sctx, buf, ErrParseError)
-				err = ErrParseError
+		wg.Wait()
+	}
 
-				return
-			}
+	handle := func(msg message) {
+		if rp.NoRoutines {
+			rp.runMessage(sctx, transportCtx, msg)
+		} else {
+			wg.Go(func() { rp.runMessage(sctx, transportCtx, msg) })
+		}
+	}
 
+	if err := sctx.Err(); err != nil {
+		return err
+	}
+
+	if httpMessage != nil {
+		handle(*httpMessage)
+
+		return io.EOF
+	}
+
+	var next func() (message, error)
+
+	if rp.packet != nil {
+		size := rp.MaxMessageSize
+		if size <= 0 {
+			size = DefaultPacketBufferSize
+		}
+
+		buffer := make([]byte, size+1)
+		next = func() (message, error) { return rp.readPacket(transportCtx, buffer) }
+	} else {
+		next = newStreamScanner(rp.streamReader(transportCtx), rp.MaxMessageSize).next
+	}
+
+	for sctx.Err() == nil {
+		msg, err := next()
+		if err == nil {
+			handle(msg)
 			continue
 		}
 
-		// Process the message, either synchronously or in a goroutine.
-		if rp.NoRoutines {
-			rp.run(sctx, buf, from) // Run synchronously in the loop.
-		} else {
-			wg.Add(1)
-
-			go func(gctx context.Context, gbuf json.RawMessage, gfrom net.Addr) {
-				defer wg.Done()
-
-				rp.run(gctx, gbuf, gfrom) // Run in a goroutine with the server context.
-			}(sctx, buf, from)
+		if !rp.handleReadError(sctx, transportCtx, msg, err, waitBeforeParseError) {
+			return err
 		}
 	}
+
+	return sctx.Err()
+}
+
+func (rp *RPCServer) handleReadError(ctx, transportCtx context.Context, msg message, err error, waitBeforeParseError func()) bool {
+	switch {
+	case errors.Is(err, ErrJSONTooLarge):
+		if rp.packet == nil || msg.from != nil {
+			rp.sendResponse(ctx, transportCtx, NewResponseError(ErrMessageTooLarge), msg.from)
+		}
+	case rp.packet == nil && errors.Is(err, io.ErrUnexpectedEOF):
+		return false
+	default:
+		if _, ok := errors.AsType[*jsontext.SyntacticError](err); !ok {
+			return false
+		}
+
+		if rp.packet == nil {
+			waitBeforeParseError()
+		}
+
+		rp.sendResponse(ctx, transportCtx, NewResponseError(ErrParseError.WithData(err.Error())), msg.from)
+	}
+
+	rp.Callbacks.runOnDecodingError(ctx, msg.raw, err)
+
+	return rp.packet != nil
 }

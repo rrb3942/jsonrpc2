@@ -2,6 +2,7 @@ package jsonrpc2
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"reflect"
 	"testing"
@@ -176,8 +177,8 @@ func TestData_Unmarshal(t *testing.T) {
 			name:    "unmarshal invalid json",
 			input:   Data{present: true, value: json.RawMessage(`{invalid`)},
 			target:  &testStruct{},
-			want:    &testStruct{},       // Target might be partially modified or zeroed by json decoder
-			wantErr: &json.SyntaxError{}, // Expecting a json error
+			want:    &testStruct{}, // Target might be partially modified or zeroed by json decoder
+			wantErr: &jsontext.SyntacticError{},
 		},
 	}
 	for _, tt := range tests {

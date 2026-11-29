@@ -13,7 +13,7 @@ import (
 var ErrEncoding = errors.New("jsonrpc2: encoding error")
 
 // Encoder defines the interface for encoding JSON-RPC messages.
-// It is used by [Client] and [Server] to send JSON data.
+// It is used by [Client] to send JSON data.
 //
 // Implementations MUST be safe for concurrent use by multiple goroutines.
 //
@@ -29,10 +29,6 @@ type Encoder interface {
 	Encode(ctx context.Context, v any) error
 }
 
-// NewEncoderFunc defines the signature for functions that create a new [Encoder].
-// This allows customizing the encoder used by [Server] or [Client].
-type NewEncoderFunc func(w io.Writer) Encoder
-
 // StreamEncoder provides a stream-based [Encoder] implementation.
 // It writes JSON objects sequentially to an [io.Writer].
 // Use [NewStreamEncoder] to create instances.
@@ -45,11 +41,9 @@ type StreamEncoder struct {
 	mu sync.Mutex    // Mutex for thread-safe access
 }
 
-// NewEncoder creates a new [StreamEncoder] that writes to w.
-// This is the default [NewEncoderFunc] used by [Server] if no custom
-// function is provided. It ensures thread-safe writes.
+// NewEncoder creates a stream encoder.
 //
-//nolint:ireturn // Implements NewEncoderFunc interface.
+//nolint:ireturn // The client accepts custom encoders through this interface.
 func NewEncoder(w io.Writer) Encoder {
 	return NewStreamEncoder(w)
 }

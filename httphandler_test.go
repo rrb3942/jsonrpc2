@@ -51,8 +51,6 @@ func TestNewHTTPHandler(t *testing.T) {
 	h := NewHTTPHandler(NewFuncHandler(testHandler))
 	require.NotNil(t, h)
 	assert.NotNil(t, h.handler)
-	assert.NotNil(t, h.NewEncoder) // Should default to jsonrpc2.NewEncoder
-	assert.NotNil(t, h.NewDecoder) // Should default to jsonrpc2.NewDecoder
 	assert.Zero(t, h.MaxBytes)
 }
 
@@ -215,12 +213,15 @@ func TestHTTPHandler_ServeHTTP_InvalidJSON(t *testing.T) {
 		{name: "truncated", body: `{"jsonrpc": "2.0", "method": "ping", "id": 1`},
 		{name: "malformed", body: `{"jsonrpc":}`},
 		{name: "concatenated", body: reqPingBody + reqPingBody},
-		{name: "trailing garbage", body: reqPingBody + " x"},
+		{name: "trailing garbage", body: reqPingBody + "xyz"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 
 			handler := NewHTTPHandler(countingPingHandler(&calls))
+			handler.Binder = NewFuncBinder(func(context.Context, *RPCServer, context.CancelCauseFunc) {
+				t.Error("bound malformed request")
+			})
 			rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(tc.body))
 			assert.Equal(t, http.StatusOK, rr.Code, "ServeHTTP(%q)", tc.body)
 			assert.Equal(t, "application/json", rr.Header().Get("Content-Type"))
@@ -278,9 +279,9 @@ type countingWhitespaceReader struct {
 }
 
 func (r *countingWhitespaceReader) Read(p []byte) (int, error) {
-	// Stop a regression from hanging the test if the decoder limit is bypassed.
+	// Stop a regression from hanging the test if the body limit is bypassed.
 	if r.bytesRead >= 4096 {
-		return 0, errors.New("decoder did not stop reading")
+		return 0, errors.New("handler did not stop reading")
 	}
 
 	for i := range p {
@@ -292,27 +293,21 @@ func (r *countingWhitespaceReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestHTTPHandler_ServeHTTP_DecoderLimitBoundsRead(t *testing.T) {
+func TestHTTPHandler_ServeHTTP_SingleBudgetBoundsRead(t *testing.T) {
 	const limit = 64
 
 	for _, tc := range []struct {
-		name    string
-		prefix  string
-		decodes int64
+		name   string
+		prefix string
 	}{
-		{name: "value", decodes: 1},
-		{name: "EOF check", prefix: reqPingBody, decodes: 2},
+		{name: "value"},
+		{name: "EOF check", prefix: reqPingBody},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 
 			handler := NewHTTPHandler(countingPingHandler(&calls))
-			handler.NewDecoder = func(r io.Reader) Decoder {
-				dec := NewStreamDecoder(r)
-				dec.SetLimit(limit)
-
-				return dec
-			}
+			handler.MaxBytes = limit
 
 			whitespace := new(countingWhitespaceReader)
 			body := io.MultiReader(strings.NewReader(tc.prefix), whitespace)
@@ -322,10 +317,7 @@ func TestHTTPHandler_ServeHTTP_DecoderLimitBoundsRead(t *testing.T) {
 			assert.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`, rr.Body.String())
 			assert.Zero(t, calls.Load())
 
-			// StreamDecoder uses io.LimitedReader with a fresh budget for each decode.
-			reads := int64(len(tc.prefix)) + whitespace.bytesRead
-			assert.Greater(t, reads, limit*(tc.decodes-1))
-			assert.LessOrEqual(t, reads, limit*tc.decodes)
+			assert.EqualValues(t, limit+1, int64(len(tc.prefix))+whitespace.bytesRead)
 		})
 	}
 }
@@ -495,7 +487,7 @@ func TestHTTPHandler_ServeHTTP_InvalidRequestEnvelope(t *testing.T) {
 	assert.False(t, called, "ServeHTTP(%s) called handler", body)
 	assert.Equal(t, http.StatusOK, rr.Code, "ServeHTTP(%s)", body)
 	assert.JSONEq(t, `{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request",`+
-		`"data":"jsonrpc2: decoding error: incorrect case for request member name"},"id":null}`, rr.Body.String(), "ServeHTTP(%s)", body)
+		`"data":"jsonrpc2: decoding error: request requires a method string"},"id":null}`, rr.Body.String(), "ServeHTTP(%s)", body)
 }
 
 func TestHTTPHandler_ServeHTTP_BatchWithInvalidRequests(t *testing.T) {
@@ -648,59 +640,11 @@ func TestHTTPHandler_ServeHTTP_MixedBatchResponse(t *testing.T) {
 	assert.Equal(t, "pong", result)
 }
 
-// Custom encoder/decoder for testing injection.
-type customEncoder struct {
-	Encoder
-	called bool
-}
-
-func (c *customEncoder) Encode(ctx context.Context, v any) error {
-	c.called = true
-	return c.Encoder.Encode(ctx, v)
-}
-
-type customDecoder struct {
-	Decoder
-	called      bool
-	unmarshaled bool
-}
-
-func (c *customDecoder) Decode(ctx context.Context, v any) error {
-	c.called = true
-	return c.Decoder.Decode(ctx, v)
-}
-
-func (c *customDecoder) Unmarshal(data []byte, v any) error {
-	c.unmarshaled = true
-	return c.Decoder.Unmarshal(data, v)
-}
-
-func TestHTTPHandler_ServeHTTP_CustomEncoderDecoder(t *testing.T) {
-	var enc *customEncoder
-
-	var dec *customDecoder
-
-	newEnc := func(w io.Writer) Encoder {
-		enc = &customEncoder{Encoder: NewEncoder(w)}
-		return enc
-	}
-	newDec := func(r io.Reader) Decoder {
-		dec = &customDecoder{Decoder: NewDecoder(r)}
-		return dec
-	}
-
+func TestHTTPHandler_ServeHTTP_ResponseFraming(t *testing.T) {
 	handler := NewHTTPHandler(NewFuncHandler(testHandler))
-	handler.NewEncoder = newEnc
-	handler.NewDecoder = newDec
-
 	rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(reqPingBody))
-
-	assert.Equal(t, http.StatusOK, rr.Code)
-	require.NotNil(t, enc, "Custom encoder func not called")
-	require.NotNil(t, dec, "Custom decoder func not called")
-	assert.True(t, enc.called, "Custom encoder Encode not called")
-	assert.True(t, dec.called, "Custom decoder Decode not called")
-	assert.True(t, dec.unmarshaled, "Custom decoder Unmarshal not called")
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, `{"jsonrpc":"2.0","result":"pong","id":1}`, rr.Body.String())
 
 	var rpcResp Response
 
@@ -894,27 +838,17 @@ func TestHTTPHandler_ServeHTTP_BindOnExit(t *testing.T) {
 	}
 }
 
-type closeCountingDecoder struct {
-	*StreamDecoder
-	eofErr error
+type closeCountingBody struct {
+	io.Reader
 	closes int
 }
 
-func (d *closeCountingDecoder) Decode(ctx context.Context, v any) error {
-	err := d.StreamDecoder.Decode(ctx, v)
-	if d.eofErr != nil && errors.Is(err, io.EOF) {
-		return errors.Join(d.eofErr, err)
-	}
-
-	return err
+func (b *closeCountingBody) Close() error {
+	b.closes++
+	return nil
 }
 
-func (d *closeCountingDecoder) Close() error {
-	d.closes++
-	return d.StreamDecoder.Close()
-}
-
-func TestHTTPHandler_ServeHTTP_DecoderClose(t *testing.T) {
+func TestHTTPHandler_ServeHTTP_BodyClose(t *testing.T) {
 	for _, tc := range []struct {
 		eofErr     error
 		name       string
@@ -930,7 +864,7 @@ func TestHTTPHandler_ServeHTTP_DecoderClose(t *testing.T) {
 		{
 			name:       "size error joined with EOF",
 			body:       reqPingBody,
-			eofErr:     ErrJSONTooLarge,
+			eofErr:     errors.Join(ErrJSONTooLarge, io.EOF),
 			wantStatus: http.StatusRequestEntityTooLarge,
 			wantBody:   `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large"}}`,
 		},
@@ -940,11 +874,6 @@ func TestHTTPHandler_ServeHTTP_DecoderClose(t *testing.T) {
 			var calls atomic.Int32
 
 			handler := NewHTTPHandler(countingPingHandler(&calls))
-			dec := &closeCountingDecoder{eofErr: tc.eofErr}
-			handler.NewDecoder = func(r io.Reader) Decoder {
-				dec.StreamDecoder = NewStreamDecoder(r)
-				return dec
-			}
 
 			if tc.stop {
 				handler.Binder = NewFuncBinder(func(_ context.Context, _ *RPCServer, stop context.CancelCauseFunc) {
@@ -952,9 +881,20 @@ func TestHTTPHandler_ServeHTTP_DecoderClose(t *testing.T) {
 				})
 			}
 
-			rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(tc.body))
+			reader := io.Reader(strings.NewReader(tc.body))
+			if tc.eofErr != nil {
+				reader = io.MultiReader(reader, iotest.ErrReader(tc.eofErr))
+			}
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+			req.Header.Set("Content-Type", "application/json")
+
+			body := &closeCountingBody{Reader: reader}
+			req.Body = body
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
 			assert.Equal(t, tc.wantStatus, rr.Code)
-			assert.Equal(t, 1, dec.closes, "decoder Close calls")
+			assert.Equal(t, 1, body.closes, "request body Close calls")
 			assert.Equal(t, tc.wantCalls, calls.Load(), "handler calls")
 
 			if tc.wantBody != "" {
@@ -1018,50 +958,20 @@ func TestHTTPHandler_ServeHTTP_BatchContextCancellation(t *testing.T) {
 	assert.EqualValues(t, 1, observed.Load())
 }
 
-type emptyThenEOFDecoder struct {
-	*StreamDecoder
-	called bool
-}
-
-func (d *emptyThenEOFDecoder) Decode(context.Context, any) error {
-	if d.called {
-		return io.EOF
-	}
-
-	d.called = true
-
-	return nil
-}
-
-func TestHTTPHandler_ServeHTTP_EmptyDecode(t *testing.T) {
+func TestHTTPHandler_ServeHTTP_InvalidFirstValue(t *testing.T) {
 	for _, tc := range []struct {
-		newDecoder NewDecoderFunc
-		name       string
-		body       string
+		name string
+		body string
 	}{
 		{name: "bracket", body: "]"},
 		{name: "brace", body: "}"},
 		{name: "after request", body: reqPingBody + "]"},
-		// The fake ignores the body and returns nil without a value, then io.EOF,
-		// as jsoniter does for null. Only this case exercises the first-value
-		// check because the second decode already rejects the cases above.
-		{
-			name: "empty then EOF",
-			body: "null",
-			newDecoder: func(r io.Reader) Decoder {
-				return &emptyThenEOFDecoder{StreamDecoder: NewStreamDecoder(r)}
-			},
-		},
+		{name: "null", body: "null"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 
 			handler := NewHTTPHandler(countingPingHandler(&calls))
-
-			handler.NewDecoder = tc.newDecoder
-			if handler.NewDecoder == nil {
-				handler.NewDecoder = func(r io.Reader) Decoder { return newStrayDelimiterDecoder(r) }
-			}
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
@@ -1074,4 +984,57 @@ func TestHTTPHandler_ServeHTTP_EmptyDecode(t *testing.T) {
 			assert.Zero(t, calls.Load(), "handler calls for %q", tc.body)
 		})
 	}
+}
+
+func TestHTTPHandler_ServeHTTP_ContentLength(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		body   string
+		want   string
+		length int64
+	}{
+		{"unknown", reqPingBody, pingReply, -1},
+		{"understated", reqPingBody, pingReply, 1},
+		{"overstated", reqPingBody, parseErrorReply, int64(len(reqPingBody) + 1)},
+		{"over one MiB", strings.Repeat(" ", (1<<20)+1) + reqPingBody, pingReply, (1 << 20) + 1 + int64(len(reqPingBody))},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+
+			binds := 0
+			h := NewHTTPHandler(countingPingHandler(&calls))
+			h.Binder = NewFuncBinder(func(context.Context, *RPCServer, context.CancelCauseFunc) { binds++ })
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.ContentLength = tt.length
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.JSONEq(t, tt.want, rec.Body.String())
+			assert.False(t, strings.HasSuffix(rec.Body.String(), "\n"))
+
+			wantCalls := 1
+			if tt.want == parseErrorReply {
+				wantCalls = 0
+			}
+
+			assert.Equal(t, wantCalls, binds)
+			assert.EqualValues(t, wantCalls, calls.Load())
+		})
+	}
+}
+
+func TestHTTPHandler_ServeHTTP_UnexpectedEOF(t *testing.T) {
+	h := NewHTTPHandler(NewFuncHandler(func(context.Context, *Request) (any, error) {
+		t.Error("handler called for a cut-short body")
+		return "unexpected", nil
+	}))
+	h.Binder = NewFuncBinder(func(context.Context, *RPCServer, context.CancelCauseFunc) {
+		t.Error("binder called for a cut-short body")
+	})
+
+	rec := executeRequest(t, h, http.MethodPost, "/", "application/json", iotest.ErrReader(io.ErrUnexpectedEOF))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, parseErrorReply, rec.Body.String())
 }

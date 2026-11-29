@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -49,7 +50,7 @@ func setupTestStreamServer(handler Handler) (clientToServerWriter io.WriteCloser
 	// The client reads from serverToClientReader
 	_ = serverToClientReader // Assign to blank identifier if client reading isn't needed directly in helper
 
-	rp = NewStreamServerFromIO(conn, handler)
+	rp = NewStreamServer(conn, handler)
 
 	// Return the writer the client uses to send data, the buffer capturing server output, the server's mockConn, and the server
 	return clientToServerWriterPipe, serverOutputBuf, conn, rp
@@ -69,32 +70,12 @@ func TestNewStreamServer(t *testing.T) {
 	// The test primarily checks the fields of the created RPCServer
 	require.NotNil(t, rp)
 	assert.Equal(t, handler, rp.Handler)
-	// Check that the internal decoder/encoder are shims wrapping the mockConn
-	_, decOk := rp.decoder.(*decoderShim)
-	assert.True(t, decOk, "Internal decoder should be a shim")
-
-	_, encOk := rp.encoder.(*encoderShim)
-	assert.True(t, encOk, "Internal encoder should be a shim")
-	assert.NotNil(t, rp.encoder)
+	assert.Same(t, conn, rp.stream)
+	assert.Nil(t, rp.packet)
 	assert.False(t, rp.SerialBatch)
 	assert.False(t, rp.NoRoutines)
 	assert.False(t, rp.WaitOnClose)
 	assert.NotNil(t, rp.Callbacks.OnHandlerPanic) // Default should be set
-}
-
-func TestNewStreamServerFromIO(t *testing.T) {
-	t.Parallel()
-
-	handler := &mockHandler{}
-
-	clientWriter, _, conn, rp := setupTestStreamServer(handler) // Use helper
-	defer conn.Close()                                          // Close the mockConn
-	defer clientWriter.Close()                                  // Close the client writer pipe
-
-	require.NotNil(t, rp)
-	assert.Equal(t, handler, rp.Handler)
-	assert.NotNil(t, rp.decoder)
-	assert.NotNil(t, rp.encoder)
 }
 
 func TestNewPacketServer(t *testing.T) {
@@ -102,25 +83,11 @@ func TestNewPacketServer(t *testing.T) {
 
 	handler := &mockHandler{}
 	conn := newMockPacketConn()
-	decoder := NewPacketDecoder(conn)
-	encoder := NewPacketEncoder(conn)
-	rp := NewPacketServer(decoder, encoder, handler)
+	rp := NewPacketServer(conn, handler)
 	require.NotNil(t, rp)
-	assert.Equal(t, handler, rp.Handler)
-	assert.NotNil(t, rp.decoder)
-	assert.NotNil(t, rp.encoder)
-}
-
-func TestNewRPCServerFromPacket(t *testing.T) {
-	t.Parallel()
-
-	handler := &mockHandler{}
-	conn := newMockPacketConn()
-	rp := NewRPCServerFromPacket(conn, handler)
-	require.NotNil(t, rp)
-	assert.Equal(t, handler, rp.Handler)
-	assert.NotNil(t, rp.decoder)
-	assert.NotNil(t, rp.encoder)
+	assert.Same(t, handler, rp.Handler)
+	assert.Same(t, conn, rp.packet)
+	assert.Nil(t, rp.stream)
 }
 
 func TestRPCServer_Run_SingleRequest_Stream(t *testing.T) {
@@ -155,7 +122,7 @@ func TestRPCServer_Run_SingleRequest_Packet(t *testing.T) {
 
 	handler := &mockHandler{}
 	conn := newMockPacketConn()
-	rp := NewRPCServerFromPacket(conn, handler)
+	rp := NewPacketServer(conn, handler)
 
 	input := `{"jsonrpc": "2.0", "method": "packetTest", "id": "abc"}`
 	conn.SendData([]byte(input)) // Simulate receiving a packet
@@ -181,12 +148,7 @@ func TestRPCServer_Run_SingleRequest_Packet(t *testing.T) {
 
 	select {
 	case err := <-runErrChan:
-		// Depending on exact timing, err could be context.Canceled or nil if DecodeFrom was blocking.
-		// The important part is that Run exits. If it's not Canceled, it might be another issue,
-		// but Canceled is the expected clean exit path here.
-		if err != nil { // rp.Run returns an error when ctx is canceled.
-			assert.ErrorIs(t, err, context.Canceled, "Server should stop due to cancel, or an error related to it")
-		}
+		assert.ErrorIs(t, err, context.Canceled, "Run should stop on cancellation")
 	case <-time.After(1 * time.Second): // Increased timeout
 		t.Fatal("rp.Run did not exit after context cancellation")
 	}
@@ -399,21 +361,19 @@ func TestRPCServer_Run_InvalidJSON_Stream(t *testing.T) {
 		// require.NoError(t, errClose)
 	}()
 
-	ctx, stop := context.WithCancel(t.Context())
+	err := rp.Run(t.Context())
+	require.ErrorAs(t, err, new(*jsontext.SyntacticError))
 
-	rp.Callbacks.OnDecodingError = func(_ context.Context, _ json.RawMessage, _ error) { stop() }
+	callbackErr, ok := decodeErr.Load().(error)
+	require.True(t, ok, "OnDecodingError should be called for stream syntax errors")
+	assert.ErrorIs(t, err, callbackErr)
 
-	err := rp.Run(ctx)
-	// Expect the underlying JSON parsing error
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "invalid character ']' after object key:value pair", "Run should return the JSON parsing error")
+	var response Response
 
-	// Expect a ParseError response to have been written before the exit
-	expectedOutput := `{"jsonrpc":"2.0","error":{"code":-32700,"data":"invalid character ']' after object key:value pair","message":"Parse error"},"id":null}`
-	assert.JSONEq(t, expectedOutput, serverOutput.String(), "Server should write Parse error response")
-
-	// Callback should *not* have been called because the error is returned directly by DecodeFrom in Run loop
-	assert.Nil(t, decodeErr.Load(), "OnDecodingError callback should NOT have been called for direct DecodeFrom error")
+	require.NoError(t, json.Unmarshal(serverOutput.Bytes(), &response))
+	assert.True(t, response.ID.IsNull())
+	assert.ErrorIs(t, response.Error, ErrParseError)
+	assert.Equal(t, callbackErr.Error(), stringErrorData(t, response.Error.Data))
 }
 
 func TestRPCServer_Run_InvalidRequest_Stream(t *testing.T) {
@@ -427,11 +387,7 @@ func TestRPCServer_Run_InvalidRequest_Stream(t *testing.T) {
 	// Invalid request: method is an integer, not a string
 	input := `{"jsonrpc": "2.0", "method": 123, "id": 1}` + "\n"
 
-	var decodeErr atomic.Value
-
-	rp.Callbacks.OnDecodingError = func(_ context.Context, _ json.RawMessage, err error) {
-		decodeErr.Store(err)
-	}
+	var decodeErr error
 
 	go func() {
 		_, errWrite := clientWriter.Write([]byte(input))
@@ -442,22 +398,26 @@ func TestRPCServer_Run_InvalidRequest_Stream(t *testing.T) {
 	}()
 
 	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
 
-	rp.Callbacks.OnDecodingError = func(_ context.Context, _ json.RawMessage, _ error) {
+	rp.Callbacks.OnDecodingError = func(_ context.Context, raw json.RawMessage, err error) {
+		assert.Equal(t, strings.TrimSuffix(input, "\n"), string(raw))
+
+		decodeErr = err
+
 		stop()
 	}
 
 	// Run the server; it should detect the error and exit
 	err := rp.Run(ctx)
-	// Expect the underlying JSON unmarshal type error
 	require.ErrorIs(t, err, context.Canceled)
 
 	// Expect an InvalidRequest response to have been written
-	expectedOutput := `{"jsonrpc":"2.0","error":{"code":-32600,"data":"json: cannot unmarshal number into Go struct field Request.method of type string","message":"Invalid Request"},"id":null}`
+	expectedOutput := `{"jsonrpc":"2.0","error":{"code":-32600,"data":"jsonrpc2: decoding error: request requires a method string","message":"Invalid Request"},"id":null}`
 	assert.JSONEq(t, expectedOutput, serverOutput.String(), "Server should write Invalid Request response")
 
-	// Callback should *not* have been called because the error is returned by DecodeFrom
-	assert.Nil(t, decodeErr.Load(), "OnDecodingError callback should NOT have been called for direct DecodeFrom error")
+	assert.ErrorIs(t, decodeErr, errRequestMethodString)
+	assert.ErrorIs(t, decodeErr, ErrDecoding)
 }
 
 func TestRPCServer_Run_HandlerError_Stream(t *testing.T) {
@@ -749,11 +709,11 @@ func TestRPCServer_Callbacks(t *testing.T) {
 		},
 	}
 	// Use packet conn to easily simulate encoding errors
-	packetConn := newMockPacketConn() // Renamed variable to avoid confusion
+	packetConn := newMockPacketConn()
 	// Force encoding error
 	packetConn.writeErr = errors.New("forced encoding error")
 
-	rp := NewRPCServerFromPacket(packetConn, handler)
+	rp := NewPacketServer(packetConn, handler)
 
 	rp.Callbacks.OnExit = func(_ context.Context, err error) {
 		onExitCalled.Store(true)
@@ -841,7 +801,7 @@ func TestRPCServer_ContextValues(t *testing.T) {
 
 	// Test with Packet Server
 	conn := newMockPacketConn()
-	rpPacket := NewRPCServerFromPacket(conn, handler)
+	rpPacket := NewPacketServer(conn, handler)
 	inputPacket := `{"jsonrpc": "2.0", "method": "ctxTestPacket", "id": 201}`
 	conn.SendData([]byte(inputPacket))
 
@@ -904,7 +864,7 @@ func TestRPCServer_Run_MaxBatch_Stream(t *testing.T) {
 
 			var output bytes.Buffer
 
-			rp := NewStreamServer(NewDecoder(strings.NewReader(twoPingRequests)), NewEncoder(&output), countingPingHandler(&calls))
+			rp := NewStreamServer(serverTestStream{strings.NewReader(twoPingRequests), &output}, countingPingHandler(&calls))
 			rp.MaxBatch = tc.maxBatch
 			rp.SerialBatch = true
 
@@ -926,7 +886,7 @@ func TestRPCServer_Run_RejectNotifications_Stream(t *testing.T) {
 			name: "malformed envelope",
 			body: `{"jsonrpc":"2.0","Method":"ping"}`,
 			wantBody: `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request",` +
-				`"data":"jsonrpc2: decoding error: incorrect case for request member name"}}`,
+				`"data":"jsonrpc2: decoding error: request requires a method string"}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -934,7 +894,7 @@ func TestRPCServer_Run_RejectNotifications_Stream(t *testing.T) {
 
 			var output bytes.Buffer
 
-			rp := NewStreamServer(NewDecoder(strings.NewReader(tc.body)), NewEncoder(&output), countingPingHandler(&calls))
+			rp := NewStreamServer(serverTestStream{strings.NewReader(tc.body), &output}, countingPingHandler(&calls))
 			rp.RejectNotifications = true
 
 			assert.ErrorIs(t, rp.Run(t.Context()), io.EOF)

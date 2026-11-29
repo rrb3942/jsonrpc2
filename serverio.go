@@ -1,0 +1,165 @@
+package jsonrpc2
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"time"
+)
+
+// DefaultPacketBufferSize is the default datagram size limit in bytes.
+// It fits the largest IPv4 UDP payload. IPv6 UDP payloads can reach 65527
+// bytes and Unix datagrams can be larger. A datagram over the configured
+// limit is rejected with [ErrJSONTooLarge].
+const DefaultPacketBufferSize = 65507
+
+type streamReadFunc func([]byte) (int, error)
+
+func (read streamReadFunc) Read(buf []byte) (int, error) {
+	return read(buf)
+}
+
+func (rp *RPCServer) streamReader(ctx context.Context) io.Reader {
+	if rp.IdleTimeout <= 0 {
+		return rp.stream
+	}
+
+	return streamReadFunc(func(buf []byte) (int, error) {
+		if conn, ok := rp.stream.(interface{ SetReadDeadline(time.Time) error }); ok {
+			if err := conn.SetReadDeadline(time.Now().Add(rp.IdleTimeout)); err != nil {
+				return 0, err
+			}
+
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+
+			return rp.stream.Read(buf)
+		}
+
+		if rp.closeStream == nil {
+			return rp.stream.Read(buf)
+		}
+
+		timer := time.AfterFunc(rp.IdleTimeout, func() { _ = rp.Close() })
+
+		n, err := rp.stream.Read(buf)
+		if !timer.Stop() && err != nil {
+			return n, errors.Join(err, os.ErrDeadlineExceeded)
+		}
+
+		return n, err
+	})
+}
+
+// Reads and writes check the transport context after setting an idle deadline.
+// If an idle deadline overwrites the immediate deadline set here, that check
+// sees the cancellation and skips the I/O.
+func (rp *RPCServer) interrupt() {
+	conn := any(rp.stream)
+	if rp.packet != nil {
+		conn = rp.packet
+	}
+
+	read, readDeadline := conn.(interface{ SetReadDeadline(time.Time) error })
+	write, writeDeadline := conn.(interface{ SetWriteDeadline(time.Time) error })
+
+	if (!readDeadline || !writeDeadline) && rp.closeStream != nil {
+		_ = rp.Close()
+
+		return
+	}
+
+	now := time.Now()
+	if readDeadline {
+		_ = read.SetReadDeadline(now)
+	}
+
+	if writeDeadline {
+		_ = write.SetWriteDeadline(now)
+	}
+}
+
+func (rp *RPCServer) readPacket(ctx context.Context, buffer []byte) (message, error) {
+	if rp.IdleTimeout > 0 {
+		if err := rp.packet.SetReadDeadline(time.Now().Add(rp.IdleTimeout)); err != nil {
+			return message{}, err
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return message{}, err
+	}
+
+	n, from, err := rp.packet.ReadFrom(buffer)
+	if n == len(buffer) || isMsgSizeError(err) {
+		return message{from: from}, ErrJSONTooLarge
+	}
+
+	if err != nil {
+		return message{from: from}, err
+	}
+
+	return scan(bytes.Clone(buffer[:n]), from)
+}
+
+func (rp *RPCServer) writeResponse(ctx context.Context, value any, from net.Addr) error {
+	rp.writeMu.Lock()
+	defer rp.writeMu.Unlock()
+
+	raw, err := appendResponse(rp.responseBuf[:0], value)
+	if err != nil {
+		return err
+	}
+
+	if rp.stream != nil {
+		raw = append(raw, '\n')
+	}
+
+	rp.responseBuf = raw
+
+	if rp.packet == nil && rp.stream == nil {
+		return nil
+	}
+
+	var transport any = rp.stream
+	if rp.packet != nil {
+		transport = rp.packet
+	}
+
+	var timer *time.Timer
+
+	if rp.IdleTimeout > 0 {
+		switch conn := transport.(type) {
+		case interface{ SetWriteDeadline(time.Time) error }:
+			if deadlineErr := conn.SetWriteDeadline(time.Now().Add(rp.IdleTimeout)); deadlineErr != nil {
+				return deadlineErr
+			}
+
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+		case io.Closer:
+			timer = time.AfterFunc(rp.IdleTimeout, func() { _ = rp.Close() })
+		}
+	}
+
+	if rp.packet != nil {
+		_, err = rp.packet.WriteTo(raw, from)
+	} else {
+		_, err = rp.stream.Write(raw)
+	}
+
+	if timer != nil && !timer.Stop() && err != nil {
+		err = errors.Join(err, os.ErrDeadlineExceeded)
+	}
+
+	if err != nil {
+		return errors.Join(err, ctx.Err())
+	}
+
+	return nil
+}

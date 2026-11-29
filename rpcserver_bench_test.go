@@ -18,20 +18,29 @@ func BenchmarkHandleRequest(b *testing.B) {
 		{"largeParams", largeParams},
 	} {
 		b.Run(tt.name, func(b *testing.B) {
-			server := NewStreamServer(new(StreamDecoder), nil, NewFuncHandler(func(context.Context, *Request) (any, error) {
+			server := NewStreamServer(nil, NewFuncHandler(func(context.Context, *Request) (any, error) {
 				return 6, nil
 			}))
 			ctx := b.Context()
 
 			raw := json.RawMessage(tt.request)
-			if response, ok := server.handleRequest(ctx, raw).(*Response); !ok || !response.Error.IsZero() {
+			handle := func() any {
+				msg, err := scan(raw, nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+
+				return server.handleSpan(ctx, msg.raw, &msg.spans[0], false)
+			}
+
+			if response, ok := handle().(*Response); !ok || !response.Error.IsZero() {
 				b.Fatal("benchmark request did not succeed")
 			}
 
 			b.ReportAllocs()
 
 			for b.Loop() {
-				server.handleRequest(ctx, raw)
+				handle()
 			}
 		})
 	}

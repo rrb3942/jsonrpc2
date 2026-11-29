@@ -306,10 +306,8 @@ func TestNewServer(t *testing.T) {
 
 	require.NotNil(t, server, "NewServer should return a non-nil server")
 	assert.Equal(t, handler, server.handler, "Handler should be set")
-	assert.NotNil(t, server.NewEncoder, "NewEncoder should be set to default")
-	assert.NotNil(t, server.NewDecoder, "NewDecoder should be set to default")
-	assert.NotNil(t, server.NewPacketEncoder, "NewPacketEncoder should be set to default")
-	assert.NotNil(t, server.NewPacketDecoder, "NewPacketDecoder should be set to default")
+	assert.Zero(t, server.MaxMessageSize)
+	assert.Zero(t, server.IdleTimeout)
 	assert.Equal(t, time.Duration(DefaultHTTPReadTimeout)*time.Second, server.HTTPReadTimeout, "HTTPReadTimeout should have default value")
 	assert.Equal(t, time.Duration(DefaultHTTPShutdownTimeout)*time.Second, server.HTTPShutdownTimeout, "HTTPShutdownTimeout should have default value")
 
@@ -793,7 +791,7 @@ func TestServer_ServePacket(t *testing.T) {
 		serveErr <- server.ServePacket(ctx, mockPC)
 	}()
 
-	// Simulate receiving a packet (this would trigger DecodeFrom in RPCServer)
+	// Queue a datagram for one packet routine.
 	// We can't easily test the full RPC flow here, but we can verify ServePacket runs
 	// and stops correctly.
 	mockPC.SendData([]byte(`{"jsonrpc":"2.0","method":"test","id":1}`))
@@ -809,7 +807,7 @@ func TestServer_ServePacket(t *testing.T) {
 
 	// Check the error returned by ServePacket
 	err := <-serveErr
-	// Expect context.Canceled or context.DeadlineExceeded if DecodeFrom was blocked
+	// Expect context.Canceled or context.DeadlineExceeded if a read was blocked
 	// Or potentially net.ErrClosed if ReadFrom returned it due to Close.
 	// Or nil if it exited cleanly on cancel before erroring.
 	if err != nil {
@@ -827,7 +825,7 @@ func TestServer_ServePacket(t *testing.T) {
 
 	mockPCErr := newMockPacketConn()
 	expectedErr := errors.New("readfrom failed")
-	mockPCErr.SetReadError(expectedErr) // Set error to be returned by ReadFrom
+	mockPCErr.readErr = expectedErr
 
 	err = server.ServePacket(ctxErr, mockPCErr) // Run synchronously
 	require.Error(t, err, "ServePacket should return error from ReadFrom")
@@ -867,12 +865,7 @@ func TestServer_ServePacket_SizeLimit(t *testing.T) {
 				return testHandler(ctx, req)
 			}))
 			server.PacketRoutines = 1
-			server.NewPacketDecoder = func(conn net.PacketConn) PacketDecoder {
-				decoder := NewPacketConnDecoder(conn)
-				decoder.SetLimit(int64(len(reqPingBody)))
-
-				return decoder
-			}
+			server.MaxMessageSize = int64(len(reqPingBody))
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 
@@ -1002,8 +995,7 @@ func TestServer_listenAndServeHTTP(t *testing.T) {
 		// Simulate the core logic of listenAndServeHTTP's handler setup
 		httpHandler := NewHTTPHandler(server.handler)
 		httpHandler.Binder = server.Binder // Pass binder if set
-		httpHandler.NewDecoder = server.NewDecoder
-		httpHandler.NewEncoder = server.NewEncoder
+		httpHandler.MaxBytes = server.MaxMessageSize
 		httpHandler.ServeHTTP(w, r)
 	}))
 	defer testServer.Close()

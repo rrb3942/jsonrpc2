@@ -89,7 +89,7 @@ func (p *Params) TypeHint() TypeHint {
 // If a [json.RawMessage] is not stored internally, it will return [ErrNotRawMessage].
 func (p *Params) Unmarshal(v any) error {
 	if raw, ok := p.value.(json.RawMessage); ok {
-		return Unmarshal(raw, v)
+		return unmarshal(raw, v)
 	}
 
 	return ErrNotRawMessage
@@ -119,7 +119,7 @@ func (p *Params) UnmarshalJSON(data []byte) error {
 	switch HintType(data) {
 	case TypeObject, TypeArray:
 		var raw json.RawMessage
-		if err := Unmarshal(data, &raw); err != nil {
+		if err := unmarshal(data, &raw); err != nil {
 			return fmt.Errorf("%w (%w)", ErrDecoding, err)
 		}
 
@@ -133,5 +133,5 @@ func (p *Params) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON implements the [json.Marshaler] interface.
 func (p *Params) MarshalJSON() ([]byte, error) {
-	return Marshal(p.value)
+	return marshal(p.value)
 }

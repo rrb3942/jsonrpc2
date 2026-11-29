@@ -1,6 +1,6 @@
 module github.com/rrb3942/jsonrpc2/benchmarks
 
-go 1.26.0
+go 1.27
 
 require (
 	github.com/bytedance/sonic v1.15.5
