@@ -6,8 +6,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
-	"net/url"
-	"strings"
 )
 
 // DialTransport establishes a JSON-RPC 2.0 client connection to the specified destination URI.
@@ -40,28 +38,24 @@ import (
 // returns [ErrJSONTooLarge] on this and later calls. Replies arrive without matching IDs
 // to requests, so a duplicate or stray datagram can be returned by a later call, as in v0.1.x.
 //
-// Schemes are matched by prefix (`tcp`, `udp`, `tls`, `unix`, `http`), so `httpx:`
-// returns a client that fails on use. [ErrUnknownScheme] is returned only when
-// no prefix matches.
-// Other errors may be returned from underlying network or TLS dialers, or URL parsing.
+// Scheme names are matched exactly and are case-insensitive. Invalid URIs return
+// [ErrUnknownScheme] or an error wrapping [ErrInvalidURI] before any dial.
+// Other errors may be returned by the underlying network or TLS dialer.
 func DialTransport(ctx context.Context, destURI string) (*TransportClient, error) {
-	uri, err := url.Parse(destURI)
+	endpoint, _, err := parseURI(destURI)
 	if err != nil {
 		return nil, err
 	}
 
-	switch {
-	case strings.HasPrefix(uri.Scheme, "tcp"), strings.HasPrefix(uri.Scheme, "udp"):
-		return dial(ctx, uri.Scheme, strings.TrimPrefix(destURI, uri.Scheme+":"))
-	case strings.HasPrefix(uri.Scheme, "tls"):
-		return dialTLS(ctx, uri.Scheme, strings.TrimPrefix(destURI, uri.Scheme+":"))
-	case strings.HasPrefix(uri.Scheme, "unix"):
-		return dial(ctx, uri.Scheme, uri.Path)
-	case strings.HasPrefix(uri.Scheme, "http"):
+	if endpoint.HTTP {
 		return dialHTTP(ctx, destURI)
 	}
 
-	return nil, ErrUnknownScheme // Return error for unsupported schemes
+	if endpoint.TLS {
+		return dialTLS(ctx, endpoint.Network, endpoint.Address)
+	}
+
+	return dial(ctx, endpoint.Network, endpoint.Address)
 }
 
 // dial is an internal helper to establish standard network connections (TCP, UDP, Unix).
@@ -84,24 +78,8 @@ func dialHTTP(ctx context.Context, uri string) (*TransportClient, error) {
 	return &TransportClient{http: &httpTransport{client: new(http.Client), url: uri}}, nil
 }
 
-// dialTLS is an internal helper to establish TLS connections.
-// It determines the underlying TCP network type (tcp, tcp4, tcp6) based on the
-// input network string ("tls", "tls4", "tls6") and uses tls.Dialer.
-// The resulting tls.Conn is wrapped using [NewTransportClientIO].
 func dialTLS(ctx context.Context, network, addr string) (*TransportClient, error) {
-	// Determine the underlying TCP network based on the "tls" prefix variant.
-	tcpNetwork := "tcp" // Default for "tls"
-
-	switch {
-	case strings.HasSuffix(network, "6"): // "tls6"
-		tcpNetwork = "tcp6"
-	case strings.HasSuffix(network, "4"): // "tls4"
-		tcpNetwork = "tcp4"
-	}
-
-	// Use default tls.Dialer with context support.
-	// Note: This uses a nil tls.Config, resulting in default TLS settings.
-	conn, err := new(tls.Dialer).DialContext(ctx, tcpNetwork, addr)
+	conn, err := new(tls.Dialer).DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}

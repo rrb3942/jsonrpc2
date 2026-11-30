@@ -76,7 +76,7 @@ type ClientPool struct {
 }
 
 // NewClientPool creates a new [ClientPool] using the default [DialTransport] function.
-// It connects to the server specified in [ClientPoolConfig.URI].
+// It validates [ClientPoolConfig.URI] at construction, even for a lazy pool.
 //
 // If [ClientPoolConfig.AcquireOnCreate] is true, it attempts to establish an initial
 // connection and returns an error if it fails.
@@ -96,14 +96,17 @@ type ClientPool struct {
 //	defer pool.Close()
 //	// Use pool.Call(), pool.Notify(), etc.
 func NewClientPool(nctx context.Context, config ClientPoolConfig) (*ClientPool, error) {
-	// Delegates to NewClientPoolWithDialer using the default DialTransport function.
+	if _, err := ParseURI(config.URI); err != nil {
+		return nil, err
+	}
+
 	return NewClientPoolWithDialer(nctx, config, DialTransport)
 }
 
 // NewClientPoolWithDialer creates a new [ClientPool] using a custom dialer function.
 // This allows using non-standard transports or custom connection logic. The `dialFunc`
 // should establish a connection to the server specified by `config.URI` and return
-// a [*TransportClient].
+// a [*TransportClient]. The dialer defines and validates its own URI format.
 //
 // If [ClientPoolConfig.AcquireOnCreate] is true, it attempts to establish an initial
 // connection using the provided `dialFunc` and returns an error if it fails.
@@ -113,7 +116,7 @@ func NewClientPool(nctx context.Context, config ClientPoolConfig) (*ClientPool, 
 //	customTLSConfig := &tls.Config{ /* ... */ }
 //	customDialer := func(ctx context.Context, uri string) (*jsonrpc2.TransportClient, error) {
 //	    // Example: Parse URI, dial with custom TLS config
-//	    // urlInfo, _ := url.Parse(uri) ... addr := urlInfo.Host ...
+//	    // endpoint, _ := jsonrpc2.ParseURI(uri) ... addr := endpoint.Address ...
 //	    addr := "secure.example.com:443" // Simplified for example
 //	    dialer := &tls.Dialer{Config: customTLSConfig}
 //	    conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -123,7 +126,7 @@ func NewClientPool(nctx context.Context, config ClientPoolConfig) (*ClientPool, 
 //	    return jsonrpc2.NewTransportClientIO(conn), nil
 //	}
 //
-//	config := jsonrpc2.ClientPoolConfig{ URI: "tls://secure.example.com:443", /* ... */ }
+//	config := jsonrpc2.ClientPoolConfig{ URI: "tls:secure.example.com:443", /* ... */ }
 //	pool, err := jsonrpc2.NewClientPoolWithDialer(context.Background(), config, customDialer)
 //	// ... handle error and use pool ...
 func NewClientPoolWithDialer(nctx context.Context, config ClientPoolConfig, dialFunc func(ctx context.Context, uri string) (*TransportClient, error)) (*ClientPool, error) {

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -209,7 +208,7 @@ func TestDialTransport(t *testing.T) {
 			}
 		}()
 
-		client, err := DialTransport(ctx, "tcp:"+addr)
+		client, err := DialTransport(ctx, "TCP:"+addr)
 		require.NoError(t, err)
 		require.NotNil(t, client)
 		assert.NoError(t, client.Close())
@@ -301,9 +300,7 @@ func TestDialTransport(t *testing.T) {
 		_, err := DialTransport(ctx, "http://invalid host") // Space in host is invalid
 		require.Error(t, err)
 
-		var urlErr *url.Error
-
-		assert.ErrorAs(t, err, &urlErr, "Expected a URL parsing error")
+		assert.ErrorIs(t, err, ErrInvalidURI)
 	})
 
 	// --- TLS Tests (Connection Refused Only) ---
@@ -341,19 +338,15 @@ func TestDialTransport(t *testing.T) {
 
 	// --- Invalid Scheme ---
 	t.Run("InvalidScheme", func(t *testing.T) {
-		_, err := DialTransport(ctx, "invalid:scheme")
-		require.Error(t, err)
+		client, err := DialTransport(ctx, "httpx://127.0.0.1:1/")
 		assert.ErrorIs(t, err, ErrUnknownScheme)
+		assert.Nil(t, client)
 	})
 
-	// --- Invalid URI Format ---
-	t.Run("InvalidURI", func(t *testing.T) {
-		_, err := DialTransport(ctx, "::") // Invalid URI format
-		require.Error(t, err)
-
-		var urlErr *url.Error
-
-		assert.ErrorAs(t, err, &urlErr, "Expected a URL parsing error")
+	t.Run("MissingScheme", func(t *testing.T) {
+		client, err := DialTransport(ctx, "::")
+		assert.ErrorIs(t, err, ErrUnknownScheme)
+		assert.Nil(t, client)
 	})
 
 	// --- Context Cancelled ---

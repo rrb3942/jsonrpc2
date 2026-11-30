@@ -1156,3 +1156,22 @@ func TestOversizedRejectionCheck(t *testing.T) {
 	resp.Error = Error{}
 	assert.False(t, isOversizedRejection(resp))
 }
+
+func TestNewClientPoolValidatesDefaultDialerURI(t *testing.T) {
+	config := ClientPoolConfig{URI: "httpx://127.0.0.1:1/", AcquireOnCreate: false}
+
+	pool, err := NewClientPool(t.Context(), config)
+	assert.ErrorIs(t, err, ErrUnknownScheme)
+	assert.Nil(t, pool)
+
+	client, err := DialWithConfig(t.Context(), config)
+	assert.ErrorIs(t, err, ErrUnknownScheme)
+	assert.Nil(t, client)
+
+	customPool, err := NewClientPoolWithDialer(t.Context(), config, func(context.Context, string) (*TransportClient, error) {
+		return nil, errors.New("lazy pool unexpectedly dialed")
+	})
+	require.NoError(t, err)
+	require.NotNil(t, customPool)
+	customPool.Close()
+}

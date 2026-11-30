@@ -134,6 +134,20 @@ func main() {
 }
 ```
 
+## Endpoint URIs and TLS listeners
+
+Use `jsonrpc2.ParseURI` to validate a URI and get its network, address, and
+TLS and HTTP flags. Scheme names are case-insensitive. TCP, UDP, and TLS
+endpoints use `scheme:host:port` (for example, `tls:localhost:9443`).
+Unix endpoints use a socket path, such as `unix:///tmp/rpc.sock`.
+
+Set `Server.TLSConfig` with a certificate or certificate callback to serve
+`tls:`, `tls4:`, `tls6:`, or `https://` endpoints. For example,
+`https://localhost:8443/rpc` serves JSON-RPC over HTTPS at `/rpc`.
+Set `Server.HTTPErrorLog` to receive HTTP and HTTPS server errors, including
+TLS handshake failures. On context cancellation, HTTP and HTTPS listeners
+wait for graceful shutdown, up to `Server.HTTPShutdownTimeout`.
+
 ## Message size limits
 
 `Server.MaxMessageSize` and `RPCServer.MaxMessageSize` apply to stream and packet servers, and `Server.MaxMessageSize` also sets `HTTPHandler.MaxBytes`; `HTTPHandler.MaxBytes` can also be set directly. Servers reject larger requests with JSON-RPC error `ErrMessageTooLarge` (code -32001). A nonpositive `MaxMessageSize` disables the stream limit and selects `DefaultPacketBufferSize` for packets. On streams the limit counts the bytes read for one message, including whitespace before its value. Each packet routine allocates the effective datagram limit plus one byte, so a large limit shared with packet servers costs that much per routine. An oversized datagram is discarded, with a best-effort Message too large reply when the sender address is known; larger limits accommodate IPv6 UDP and Unix datagrams. HTTP also returns status 413 when `MaxBytes` is exceeded. HTTP response bodies read by `DialTransport` have no size limit, as with net/http's client. Stream replies are best-effort: a sufficiently large request may reset the connection before the client reads the response, so a plain connection error remains a transport failure. An oversized notification may leave a null-ID rejection that the next call on a reused network connection receives; use Call when exact attribution matters.

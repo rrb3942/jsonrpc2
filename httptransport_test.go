@@ -184,7 +184,7 @@ func TestHTTPTransportRequestErrors(t *testing.T) {
 	assert.ErrorContains(t, err, "dial tcp")
 
 	_, err = DialTransport(t.Context(), "http://invalid host")
-	assert.ErrorAs(t, err, new(*url.Error))
+	assert.ErrorIs(t, err, ErrInvalidURI)
 }
 
 func TestHTTPTransportCancellation(t *testing.T) {

@@ -84,7 +84,11 @@ type RPCServer struct {
 }
 
 // NewStreamServer serves JSON-RPC requests on a byte stream such as a TCP connection.
+// On unixpacket connections, an incoming record larger than [DefaultPacketBufferSize]
+// returns [ErrJSONTooLarge]. [RPCServer.MaxMessageSize] also applies to decoded messages.
 func NewStreamServer(rw io.ReadWriter, handler Handler) *RPCServer {
+	rw = wrapRecordStream(rw, false)
+
 	rp := &RPCServer{stream: rw, Handler: handler, Callbacks: Callbacks{OnHandlerPanic: DefaultOnHandlerPanic}}
 	if closer, ok := rw.(io.Closer); ok {
 		rp.closeStream = sync.OnceValue(closer.Close)

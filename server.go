@@ -1,13 +1,14 @@
 package jsonrpc2
 
 import (
+	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
+	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 )
@@ -22,7 +23,7 @@ const (
 	CtxNetConn ContextKey = iota
 	// CtxNetPacketConn is the context key for the underlying [net.PacketConn] in packet-based servers ([Server.ServePacket]).
 	CtxNetPacketConn
-	// CtxHTTPRequest is the context key for the [*http.Request] when using [HTTPHandler] or [Server.ListenAndServe] with an "http" scheme.
+	// CtxHTTPRequest is the context key for the [*http.Request] when using [HTTPHandler] or [Server.ListenAndServe] with an "http" or "https" scheme.
 	CtxHTTPRequest
 	// CtxFromAddr is the context key for the sender's [net.Addr] in packet-based servers ([RPCServer] used by [Server.ServePacket]).
 	CtxFromAddr
@@ -37,20 +38,22 @@ const (
 	DefaultHTTPShutdownTimeout = 30
 )
 
-// ErrUnknownScheme indicates that the URI provided to [Server.ListenAndServe] or
-// [DialTransport] has a scheme that is not supported (e.g., "ftp").
+// ErrUnknownScheme indicates that a URI has a missing or unsupported scheme.
 var ErrUnknownScheme = errors.New("jsonrpc2: unknown scheme in uri")
+
+// ErrMissingTLSConfig indicates that a TLS listener lacks a source of server certificates.
+var ErrMissingTLSConfig = errors.New("jsonrpc2: TLSConfig has no Certificates, GetCertificate, or GetConfigForClient")
 
 // Server manages listening for incoming JSON-RPC 2.0 connections or packets
 // and dispatching them to a configured [Handler]. It simplifies setting up
-// listeners for various network protocols (TCP, UDP, Unix sockets, HTTP).
+// listeners for various network protocols (TCP, TLS, UDP, Unix sockets, HTTP, HTTPS).
 //
-// For stream-based protocols (TCP, Unix), it accepts connections and creates
+// For stream-based protocols (TCP, TLS, Unix), it accepts connections and creates
 // a dedicated [*RPCServer] instance and goroutine for each connection.
 // For packet-based protocols (UDP, Unixgram), it typically uses multiple
 // goroutines (controlled by PacketRoutines) reading from a single [net.PacketConn],
 // each served by an [*RPCServer].
-// For HTTP, it sets up an [net/http.Server] using an [HTTPHandler].
+// For HTTP and HTTPS, it sets up an [net/http.Server] using an [HTTPHandler].
 //
 // Use [NewServer] to create instances. Configure limits, timeouts, a [Binder], and the number of packet
 // processing routines on the Server before serving.
@@ -72,6 +75,12 @@ type Server struct {
 	// The default, nil, makes Serve retry silently.
 	OnAcceptError func(err error, delay time.Duration)
 
+	// TLSConfig supplies server certificates and TLS settings for tls, tls4, tls6, and https.
+	TLSConfig *tls.Config
+	// HTTPErrorLog is passed to [http.Server.ErrorLog] for http and https.
+	// A nil value uses net/http's default logger.
+	HTTPErrorLog *log.Logger
+
 	// MaxMessageSize bounds the bytes in a message. On streams it includes
 	// whitespace before the value. It is copied to each stream or packet [RPCServer],
 	// and used as MaxBytes on the HTTP handler. Each packet routine holds a buffer
@@ -83,7 +92,7 @@ type Server struct {
 	IdleTimeout time.Duration
 
 	// HTTPReadTimeout sets the ReadHeaderTimeout for the internal http.Server
-	// when using ListenAndServe with an "http" scheme. Defaults to DefaultHTTPReadTimeout seconds.
+	// when using ListenAndServe with an "http" or "https" scheme. Defaults to DefaultHTTPReadTimeout seconds.
 	HTTPReadTimeout time.Duration
 	// HTTPShutdownTimeout sets the timeout for graceful shutdown of the internal http.Server.
 	// Defaults to DefaultHTTPShutdownTimeout seconds.
@@ -127,16 +136,24 @@ func NewServer(handler Handler) *Server {
 // for incoming connections or packets, serving them using the configured handler.
 // It blocks until the provided context is cancelled or an unrecoverable error occurs.
 //
-// Supported URI schemes:
-//   - tcp, tcp4, tcp6: Listens on a TCP address (e.g., "tcp:127.0.0.1:9090", "tcp::9090"). Delegates to [Server.Serve].
-//   - unix: Listens on a Unix domain socket (e.g., "unix:///tmp/mysocket.sock"). Delegates to [Server.Serve].
-//   - udp, udp4, udp6: Listens on a UDP address (e.g., "udp::9091"). Delegates to [Server.ServePacket].
-//   - unixgram: Listens on a Unix domain datagram socket (e.g., "unixgram:///tmp/mydgram.sock"). Delegates to [Server.ServePacket].
-//   - http: Starts an HTTP server (e.g., "http://localhost:8080/rpc"). The path component (/rpc) is used for the handler. Delegates to internal listenAndServeHTTP.
+// Supported URI schemes (case-insensitive):
+//   - tcp, tcp4, tcp6: TCP stream (e.g., "tcp:127.0.0.1:9090" or "tcp::9090").
+//   - tls, tls4, tls6: TLS stream over TCP (e.g., "tls:127.0.0.1:9443").
+//   - unix, unixpacket: Unix domain stream or sequenced-packet connection (e.g., "unix:///tmp/mysocket.sock").
+//     Incoming unixpacket records are capped at [DefaultPacketBufferSize] bytes.
+//     [Server.MaxMessageSize] also applies to decoded messages.
+//   - udp, udp4, udp6: UDP datagrams (e.g., "udp::9091").
+//   - unixgram: Unix domain datagrams (e.g., "unixgram:///tmp/mydgram.sock").
+//   - http, https: HTTP server with the handler mounted at the URL path, defaulting to "/".
+//     For example, "https://localhost:8443/rpc" mounts the handler at "/rpc".
 //
-// The server gracefully shuts down when the context is cancelled. For HTTP servers,
-// shutdown respects the [Server.HTTPShutdownTimeout]. For other listeners, cancellation
-// closes the listener, allowing active connections/goroutines to finish processing.
+// TLS schemes use [Server.TLSConfig] and return [ErrMissingTLSConfig] if no source
+// of certificates is configured. HTTP and HTTPS use [Server.HTTPErrorLog].
+//
+// For HTTP and HTTPS, cancellation returns [http.ErrServerClosed] after graceful
+// shutdown completes or the server forcibly closes connections when
+// [Server.HTTPShutdownTimeout] expires. For other listeners, cancellation closes
+// the listener, allowing active connections and goroutines to finish processing.
 //
 // It is safe to call ListenAndServe multiple times concurrently with non-conflicting listening URIs.
 //
@@ -178,36 +195,39 @@ func NewServer(handler Handler) *Server {
 //	// Wait for servers to stop
 //	wg.Wait()
 func (s *Server) ListenAndServe(ctx context.Context, listenURI string) error {
-	uri, err := url.Parse(listenURI)
+	endpoint, u, err := parseURI(listenURI)
 	if err != nil {
 		return err
 	}
 
-	switch uri.Scheme {
-	case "tcp", "tcp4", "tcp6":
-		return s.listenAndServe(ctx, uri.Scheme, strings.TrimPrefix(listenURI, uri.Scheme+":"))
-	case "unix":
-		return s.listenAndServe(ctx, uri.Scheme, uri.Path)
-	case "udp", "udp4", "udp6":
-		return s.listenAndServePacket(ctx, uri.Scheme, strings.TrimPrefix(listenURI, uri.Scheme+":"))
-	case "unixgram", "unixpacket":
-		return s.listenAndServePacket(ctx, uri.Scheme, uri.Path)
-	case "http":
-		return s.listenAndServeHTTP(ctx, uri)
+	if endpoint.TLS && !hasServerCertificate(s.TLSConfig) {
+		return ErrMissingTLSConfig
 	}
 
-	return ErrUnknownScheme
-}
+	if endpoint.HTTP {
+		return s.listenAndServeHTTP(ctx, endpoint, u.Path)
+	}
 
-// listenAndServe is an internal helper that listens on a stream-oriented network (TCP, Unix)
-// and then calls Serve.
-func (s *Server) listenAndServe(ctx context.Context, network, addr string) error {
-	ln, err := net.Listen(network, addr)
+	switch endpoint.Network {
+	case udpNetwork, udp4Network, udp6Network, unixgramNetwork:
+		return s.listenAndServePacket(ctx, endpoint.Network, endpoint.Address)
+	}
+
+	ln, err := net.Listen(endpoint.Network, endpoint.Address)
 	if err != nil {
 		return err
+	}
+
+	if endpoint.TLS {
+		ln = tls.NewListener(ln, s.TLSConfig)
 	}
 
 	return s.Serve(ctx, ln)
+}
+
+// hasServerCertificate mirrors the certificate-source check in [tls.Listen].
+func hasServerCertificate(cfg *tls.Config) bool {
+	return cfg != nil && (len(cfg.Certificates) != 0 || cfg.GetCertificate != nil || cfg.GetConfigForClient != nil)
 }
 
 // listenAndServePacket is an internal helper that listens on a packet-oriented network (UDP, Unixgram)
@@ -221,49 +241,52 @@ func (s *Server) listenAndServePacket(ctx context.Context, network, addr string)
 	return s.ServePacket(ctx, pc)
 }
 
-// listenAndServeHTTP is an internal helper that sets up and runs an [net/http.Server]
-// based on the provided URI. It configures an [HTTPHandler] with the Server's
-// settings (Handler, Binder, MaxBytes) and uses the Server's HTTP timeouts.
-// It handles graceful shutdown when the context is cancelled.
-func (s *Server) listenAndServeHTTP(ctx context.Context, uri *url.URL) error {
-	shutdownCtx, stop := context.WithCancel(ctx)
-	defer stop()
-
-	path := uri.Path
-
-	if path == "" {
-		path = "/"
+func (s *Server) listenAndServeHTTP(ctx context.Context, endpoint Endpoint, path string) error {
+	ln, err := net.Listen(endpoint.Network, endpoint.Address)
+	if err != nil {
+		return err
 	}
+	defer ln.Close()
 
+	shutdownCtx, stop := context.WithCancel(ctx)
 	httpMux := http.NewServeMux()
 
 	handler := NewHTTPHandler(s.handler)
 	handler.Binder = s.Binder
 	handler.MaxBytes = s.MaxMessageSize
-
-	httpMux.Handle(path, handler)
+	httpMux.Handle(cmp.Or(path, "/"), handler)
 
 	httpServer := &http.Server{
-		Addr:              uri.Host,
 		Handler:           httpMux,
 		ReadHeaderTimeout: s.HTTPReadTimeout,
+		ErrorLog:          s.HTTPErrorLog,
+	}
+	if endpoint.TLS {
+		httpServer.TLSConfig = s.TLSConfig
 	}
 
-	// Goroutine to handle graceful shutdown when shutdownCtx is cancelled.
-	go func() {
-		<-shutdownCtx.Done() // Wait for the signal to shut down.
+	var shutdown sync.WaitGroup
+	shutdown.Go(func() {
+		<-shutdownCtx.Done()
 
-		// shutdownCtx is already cancelled; detach from it so the shutdown gets its own timeout.
 		sctx, sStop := context.WithTimeout(context.WithoutCancel(shutdownCtx), s.HTTPShutdownTimeout)
 		defer sStop()
 
-		if err := httpServer.Shutdown(sctx); err != nil {
-			// If graceful shutdown fails (e.g., timeout exceeded), force close.
-			_ = httpServer.Close() // Error ignored on forced close.
+		if shutdownErr := httpServer.Shutdown(sctx); shutdownErr != nil {
+			_ = httpServer.Close() // The graceful shutdown deadline has already expired.
 		}
-	}()
+	})
 
-	return httpServer.ListenAndServe()
+	if endpoint.TLS {
+		err = httpServer.ServeTLS(ln, "", "")
+	} else {
+		err = httpServer.Serve(ln)
+	}
+
+	stop()
+	shutdown.Wait()
+
+	return err
 }
 
 const (

@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -322,57 +321,32 @@ func TestServer_ListenAndServe_SchemeRouting(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel() // Ensure context is cancelled eventually
 
-	//nolint:govet //Do not reorder test struct
+	//nolint:govet // Keep table columns in input then output order.
 	tests := []struct {
-		name        string
-		uri         string
-		expectError error
-		expectType  string // "conn", "packet", "http", "error"
+		name string
+		uri  string
+		want error
 	}{
-		{"tcp", "tcp:127.0.0.1:0", net.ErrClosed, "conn"}, // Use port 0 for auto-assign, expect ErrClosed on cancel
-		{"tcp4", "tcp4:127.0.0.1:0", net.ErrClosed, "conn"},
-		{"tcp6", "tcp6:[::1]:0", net.ErrClosed, "conn"},
-		{"udp", "udp:127.0.0.1:0", net.ErrClosed, "packet"},
-		{"udp4", "udp4:127.0.0.1:0", net.ErrClosed, "packet"},
-		{"udp6", "udp6:[::1]:0", net.ErrClosed, "packet"},
-		{"http", "http://127.0.0.1:8080", http.ErrServerClosed, "http"},
-		{"unix", "unix:" + filepath.Join(t.TempDir(), "test.sock"), net.ErrClosed, "conn"},
-		{"unixgram", "unixgram://" + filepath.Join(t.TempDir(), "testgram.sock"), net.ErrClosed, "packet"},
-		// unixpacket might not be supported on all platforms, skip for broad compatibility or add build tags
-		// {"unixpacket", "unixpacket:///tmp/testpacket.sock", net.ErrClosed, "packet"},
-		{"invalid_uri", "::invalid::", &url.Error{}, "error"},
-		{"unknown_scheme", "ftp://localhost/file", ErrUnknownScheme, "error"},
-		{"no_scheme", "127.0.0.1:9090", &url.Error{}, "error"}, // url.Parse needs scheme
+		{"tcp", "TCP:127.0.0.1:0", net.ErrClosed},
+		{"tcp4", "tcp4:127.0.0.1:0", net.ErrClosed},
+		{"tcp6", "tcp6:[::1]:0", net.ErrClosed},
+		{"udp", "udp:127.0.0.1:0", net.ErrClosed},
+		{"udp4", "udp4:127.0.0.1:0", net.ErrClosed},
+		{"udp6", "udp6:[::1]:0", net.ErrClosed},
+		{"http", "http://127.0.0.1:0", http.ErrServerClosed},
+		{"unix", "unix:" + filepath.Join(t.TempDir(), "test.sock"), net.ErrClosed},
+		{"unixgram", "unixgram://" + filepath.Join(t.TempDir(), "testgram.sock"), net.ErrClosed},
+		{"invalid_uri", "tcp:localhost:", ErrInvalidURI},
+		{"unknown_scheme", "ftp://localhost/file", ErrUnknownScheme},
+		{"no_scheme", "127.0.0.1:9090", ErrUnknownScheme},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Use a short timeout context for listen calls to prevent hangs
 			listenCtx, listenCancel := context.WithTimeout(ctx, 100*time.Millisecond)
 			defer listenCancel()
 
-			err := server.ListenAndServe(listenCtx, tt.uri)
-			urlErr := &url.Error{}
-
-			if tt.expectError != nil {
-				require.Error(t, err, "ListenAndServe should return an error for %s", tt.uri)
-				// Use errors.Is for wrapped errors, check type for others
-				//nolint:gocritic //If we edit this, remake to switch statement
-				if errors.Is(tt.expectError, net.ErrClosed) || errors.Is(tt.expectError, http.ErrServerClosed) {
-					// These errors occur because the context timed out / was cancelled quickly, which is expected
-					assert.ErrorIs(t, err, tt.expectError, "Error should be or wrap %T for %s", tt.expectError, tt.uri)
-				} else if errors.As(tt.expectError, &urlErr) {
-					assert.IsType(t, tt.expectError, err, "Error should be type %T for %s", tt.expectError, tt.uri)
-				} else {
-					assert.ErrorIs(t, err, tt.expectError, "Error should be %v for %s", tt.expectError, tt.uri)
-				}
-			} else {
-				// This case should ideally not be hit with the timeout context,
-				// but check for no error if tt.expectError was nil.
-				assert.NoError(t, err, "ListenAndServe should not return an error for %s", tt.uri)
-			}
-			// We can't easily verify the *type* of listener started without more complex mocks or reflection.
-			// The error checking above gives some confidence the correct path was taken.
+			assert.ErrorIs(t, server.ListenAndServe(listenCtx, tt.uri), tt.want, "ListenAndServe(%q)", tt.uri)
 		})
 	}
 }
@@ -1022,27 +996,14 @@ func TestServer_listenAndServeHTTP(t *testing.T) {
 	assert.Equal(t, 1*time.Second, server.HTTPReadTimeout)
 	assert.Equal(t, 2*time.Second, server.HTTPShutdownTimeout)
 
-	// --- Test listenAndServeHTTP directly (mocking ListenAndServe) ---
-	// This part is tricky because listenAndServeHTTP calls httpServer.ListenAndServe()
-	// which blocks. We can test the setup part.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	// Create a temporary listener to get a free port
-	tempLn, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	addr := tempLn.Addr().String()
-	require.NoError(t, tempLn.Close()) // Close immediately, we just needed the address
-
-	httpURL := fmt.Sprintf("http://%s/rpc", addr)
-	uri, err := url.Parse(httpURL)
-	require.NoError(t, err)
+	httpURL := "http://" + findFreePort(t) + "/rpc"
 
 	errChan := make(chan error, 1)
 	go func() {
-		// This will try to listen on the addr. We cancel quickly.
-		errChan <- server.listenAndServeHTTP(ctx, uri)
+		errChan <- server.ListenAndServe(ctx, httpURL)
 	}()
 
 	// Give it a moment to start listening, then cancel
