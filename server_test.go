@@ -327,7 +327,8 @@ func TestServer_ListenAndServe_SchemeRouting(t *testing.T) {
 		uri  string
 		want error
 	}{
-		{"tcp", "TCP:127.0.0.1:0", net.ErrClosed},
+		{"tcp", "tcp:127.0.0.1:0", net.ErrClosed},
+		{"TCP_upper", "TCP:127.0.0.1:0", net.ErrClosed},
 		{"tcp4", "tcp4:127.0.0.1:0", net.ErrClosed},
 		{"tcp6", "tcp6:[::1]:0", net.ErrClosed},
 		{"udp", "udp:127.0.0.1:0", net.ErrClosed},
@@ -988,11 +989,6 @@ func TestServer_listenAndServeHTTP(t *testing.T) {
 	expectedResp := `{"jsonrpc":"2.0","result":"echo_response","id":1}`
 	assert.JSONEq(t, expectedResp, string(respBody), "HTTP response body mismatch")
 
-	// --- Test shutdown behavior (simulated) ---
-	// We can't directly test the httpServer.Shutdown logic easily without
-	// actually running listenAndServeHTTP in a goroutine and cancelling its context.
-	// However, we know NewServer sets the timeouts, and the code uses them.
-	// We can verify the timeouts are set on the *Server instance.
 	assert.Equal(t, 1*time.Second, server.HTTPReadTimeout)
 	assert.Equal(t, 2*time.Second, server.HTTPShutdownTimeout)
 

@@ -38,7 +38,7 @@ import (
 // returns [ErrJSONTooLarge] on this and later calls. Replies arrive without matching IDs
 // to requests, so a duplicate or stray datagram can be returned by a later call, as in v0.1.x.
 //
-// Scheme names are matched exactly and are case-insensitive. Invalid URIs return
+// Scheme names are case-insensitive. Invalid URIs return
 // [ErrUnknownScheme] or an error wrapping [ErrInvalidURI] before any dial.
 // Other errors may be returned by the underlying network or TLS dialer.
 func DialTransport(ctx context.Context, destURI string) (*TransportClient, error) {

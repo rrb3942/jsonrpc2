@@ -301,3 +301,54 @@ func TestServerHTTPShutdownWait(t *testing.T) {
 		})
 	}
 }
+
+func TestServerTLSConfigKeepsPlaintextSchemes(t *testing.T) {
+	cert, _ := testServerCertificate(t)
+	server := NewServer(NewFuncHandler(func(context.Context, *Request) (any, error) { return "plaintext", nil }))
+	server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	server.HTTPErrorLog = log.New(io.Discard, "", 0)
+
+	t.Run("tcp", func(t *testing.T) {
+		addr := findFreePort(t)
+		startEndpointServer(t, server, "tcp:"+addr, addr)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		var dialer net.Dialer
+
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		require.NoError(t, err)
+
+		client := NewTransportClientIO(conn)
+		defer client.Close()
+
+		resp, err := client.Call(ctx, NewRequest(int64(1), "echo"))
+		require.NoError(t, err)
+
+		var got string
+		require.NoError(t, resp.Unmarshal(&got))
+		assert.Equal(t, "plaintext", got)
+	})
+
+	t.Run("http", func(t *testing.T) {
+		addr := findFreePort(t)
+		url := "http://" + addr + "/rpc"
+		startEndpointServer(t, server, url, addr)
+
+		client := &http.Client{Timeout: 2 * time.Second}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(endpointRPCRequest))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+
+		defer resp.Body.Close()
+
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.JSONEq(t, `{"jsonrpc":"2.0","result":"plaintext","id":1}`, string(body))
+	})
+}

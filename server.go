@@ -38,9 +38,6 @@ const (
 	DefaultHTTPShutdownTimeout = 30
 )
 
-// ErrUnknownScheme indicates that a URI has a missing or unsupported scheme.
-var ErrUnknownScheme = errors.New("jsonrpc2: unknown scheme in uri")
-
 // ErrMissingTLSConfig indicates that a TLS listener lacks a source of server certificates.
 var ErrMissingTLSConfig = errors.New("jsonrpc2: TLSConfig has no Certificates, GetCertificate, or GetConfigForClient")
 
@@ -48,7 +45,7 @@ var ErrMissingTLSConfig = errors.New("jsonrpc2: TLSConfig has no Certificates, G
 // and dispatching them to a configured [Handler]. It simplifies setting up
 // listeners for various network protocols (TCP, TLS, UDP, Unix sockets, HTTP, HTTPS).
 //
-// For stream-based protocols (TCP, TLS, Unix), it accepts connections and creates
+// For stream-based protocols (TCP, TLS, unix, unixpacket), it accepts connections and creates
 // a dedicated [*RPCServer] instance and goroutine for each connection.
 // For packet-based protocols (UDP, Unixgram), it typically uses multiple
 // goroutines (controlled by PacketRoutines) reading from a single [net.PacketConn],
@@ -195,7 +192,7 @@ func NewServer(handler Handler) *Server {
 //	// Wait for servers to stop
 //	wg.Wait()
 func (s *Server) ListenAndServe(ctx context.Context, listenURI string) error {
-	endpoint, u, err := parseURI(listenURI)
+	endpoint, path, err := parseURI(listenURI)
 	if err != nil {
 		return err
 	}
@@ -205,11 +202,10 @@ func (s *Server) ListenAndServe(ctx context.Context, listenURI string) error {
 	}
 
 	if endpoint.HTTP {
-		return s.listenAndServeHTTP(ctx, endpoint, u.Path)
+		return s.listenAndServeHTTP(ctx, endpoint, path)
 	}
 
-	switch endpoint.Network {
-	case udpNetwork, udp4Network, udp6Network, unixgramNetwork:
+	if isDatagramNetwork(endpoint.Network) {
 		return s.listenAndServePacket(ctx, endpoint.Network, endpoint.Address)
 	}
 
@@ -241,6 +237,7 @@ func (s *Server) listenAndServePacket(ctx context.Context, network, addr string)
 	return s.ServePacket(ctx, pc)
 }
 
+// listenAndServeHTTP serves HTTP or HTTPS with an HTTPHandler and shuts down when ctx is canceled.
 func (s *Server) listenAndServeHTTP(ctx context.Context, endpoint Endpoint, path string) error {
 	ln, err := net.Listen(endpoint.Network, endpoint.Address)
 	if err != nil {

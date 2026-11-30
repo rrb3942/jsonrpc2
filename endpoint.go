@@ -8,7 +8,11 @@ import (
 	"strings"
 )
 
-// ErrInvalidURI indicates that a URI with a supported scheme has an invalid address.
+// ErrUnknownScheme indicates that a URI has a missing or unsupported scheme.
+var ErrUnknownScheme = errors.New("jsonrpc2: unknown scheme in uri")
+
+// ErrInvalidURI indicates that a URI with a supported scheme is malformed or is
+// missing a required address component.
 var ErrInvalidURI = errors.New("jsonrpc2: invalid uri")
 
 // Endpoint is a jsonrpc2 listen or dial URI split into the parts the net package uses.
@@ -39,25 +43,32 @@ const (
 )
 
 var endpointSchemes = map[string]struct {
-	network string
-	tls     bool
-	http    bool
-	kind    addressKind
+	endpoint Endpoint
+	kind     addressKind
 }{
-	tcpNetwork:        {network: tcpNetwork},
-	tcp4Network:       {network: tcp4Network},
-	tcp6Network:       {network: tcp6Network},
-	udpNetwork:        {network: udpNetwork},
-	udp4Network:       {network: udp4Network},
-	udp6Network:       {network: udp6Network},
-	"tls":             {network: tcpNetwork, tls: true},
-	"tls4":            {network: tcp4Network, tls: true},
-	"tls6":            {network: tcp6Network, tls: true},
-	"unix":            {network: "unix", kind: unixAddress},
-	unixgramNetwork:   {network: unixgramNetwork, kind: unixAddress},
-	unixpacketNetwork: {network: unixpacketNetwork, kind: unixAddress},
-	"http":            {network: tcpNetwork, http: true, kind: httpAddress},
-	"https":           {network: tcpNetwork, tls: true, http: true, kind: httpAddress},
+	"tcp":        {endpoint: Endpoint{Network: tcpNetwork}},
+	"tcp4":       {endpoint: Endpoint{Network: tcp4Network}},
+	"tcp6":       {endpoint: Endpoint{Network: tcp6Network}},
+	"udp":        {endpoint: Endpoint{Network: udpNetwork}},
+	"udp4":       {endpoint: Endpoint{Network: udp4Network}},
+	"udp6":       {endpoint: Endpoint{Network: udp6Network}},
+	"tls":        {endpoint: Endpoint{Network: tcpNetwork, TLS: true}},
+	"tls4":       {endpoint: Endpoint{Network: tcp4Network, TLS: true}},
+	"tls6":       {endpoint: Endpoint{Network: tcp6Network, TLS: true}},
+	"unix":       {endpoint: Endpoint{Network: "unix"}, kind: unixAddress},
+	"unixgram":   {endpoint: Endpoint{Network: unixgramNetwork}, kind: unixAddress},
+	"unixpacket": {endpoint: Endpoint{Network: unixpacketNetwork}, kind: unixAddress},
+	"http":       {endpoint: Endpoint{Network: tcpNetwork, HTTP: true}, kind: httpAddress},
+	"https":      {endpoint: Endpoint{Network: tcpNetwork, TLS: true, HTTP: true}, kind: httpAddress},
+}
+
+func isDatagramNetwork(network string) bool {
+	switch network {
+	case udpNetwork, udp4Network, udp6Network, unixgramNetwork:
+		return true
+	default:
+		return false
+	}
 }
 
 // ParseURI parses a listen or dial URI with a case-insensitive scheme.
@@ -68,56 +79,58 @@ func ParseURI(uri string) (Endpoint, error) {
 	return endpoint, err
 }
 
-func parseURI(uri string) (Endpoint, *url.URL, error) {
+func parseURI(uri string) (Endpoint, string, error) {
 	scheme, rest, ok := strings.Cut(uri, ":")
 	if !ok {
-		return Endpoint{}, nil, ErrUnknownScheme
+		return Endpoint{}, "", ErrUnknownScheme
 	}
 
 	entry, ok := endpointSchemes[strings.ToLower(scheme)]
 	if !ok {
-		return Endpoint{}, nil, ErrUnknownScheme
+		return Endpoint{}, "", ErrUnknownScheme
 	}
 
-	endpoint := Endpoint{Network: entry.network, TLS: entry.tls, HTTP: entry.http}
+	endpoint := entry.endpoint
 	if entry.kind == inetAddress {
 		if strings.HasPrefix(rest, "//") {
-			return Endpoint{}, nil, fmt.Errorf("%w: expected host:port without leading slashes", ErrInvalidURI)
+			return Endpoint{}, "", fmt.Errorf("%w: expected host:port without leading slashes", ErrInvalidURI)
 		}
 
 		_, port, err := net.SplitHostPort(rest)
 		if err != nil {
-			return Endpoint{}, nil, fmt.Errorf("%w: expected host:port", ErrInvalidURI)
+			return Endpoint{}, "", fmt.Errorf("%w: expected host:port", ErrInvalidURI)
 		}
 
 		if port == "" {
-			return Endpoint{}, nil, fmt.Errorf("%w: missing port", ErrInvalidURI)
+			return Endpoint{}, "", fmt.Errorf("%w: missing port", ErrInvalidURI)
 		}
 
 		endpoint.Address = rest
 
-		return endpoint, nil, nil
+		return endpoint, "", nil
 	}
 
 	// The underlying parse errors can include credentials from the input.
 	parsed, err := url.Parse(uri)
 	if err != nil {
-		return Endpoint{}, nil, fmt.Errorf("%w: malformed URL", ErrInvalidURI)
+		return Endpoint{}, "", fmt.Errorf("%w: malformed URL", ErrInvalidURI)
 	}
 
 	if entry.kind == unixAddress {
 		if parsed.Path == "" {
-			return Endpoint{}, nil, fmt.Errorf("%w: missing socket path", ErrInvalidURI)
+			return Endpoint{}, "", fmt.Errorf("%w: missing socket path", ErrInvalidURI)
 		}
 
 		endpoint.Address = parsed.Path
-	} else {
-		if parsed.Host == "" {
-			return Endpoint{}, nil, fmt.Errorf("%w: missing URL host", ErrInvalidURI)
-		}
 
-		endpoint.Address = parsed.Host
+		return endpoint, "", nil
 	}
 
-	return endpoint, parsed, nil
+	if parsed.Host == "" {
+		return Endpoint{}, "", fmt.Errorf("%w: missing URL host", ErrInvalidURI)
+	}
+
+	endpoint.Address = parsed.Host
+
+	return endpoint, parsed.Path, nil
 }
