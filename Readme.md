@@ -145,8 +145,10 @@ Set `Server.TLSConfig` with a certificate or certificate callback to serve
 `tls:`, `tls4:`, `tls6:`, or `https://` endpoints. For example,
 `https://localhost:8443/rpc` serves JSON-RPC over HTTPS at `/rpc`.
 Set `Server.HTTPErrorLog` to receive HTTP and HTTPS server errors, including
-TLS handshake failures. On context cancellation, HTTP and HTTPS listeners
-wait for graceful shutdown, up to `Server.HTTPShutdownTimeout`.
+TLS handshake failures. HTTP and HTTPS request contexts inherit values from the
+`ListenAndServe` context. Canceling the `ListenAndServe` context cancels these
+request contexts and starts shutdown. `Server.HTTPShutdownTimeout` bounds the
+wait for handlers that ignore cancellation.
 
 ## Message size limits
 

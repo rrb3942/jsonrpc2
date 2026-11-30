@@ -92,6 +92,7 @@ type Server struct {
 	// when using ListenAndServe with an "http" or "https" scheme. Defaults to DefaultHTTPReadTimeout seconds.
 	HTTPReadTimeout time.Duration
 	// HTTPShutdownTimeout sets the timeout for graceful shutdown of the internal http.Server.
+	// It bounds the wait for in-flight handlers that ignore context cancellation.
 	// Defaults to DefaultHTTPShutdownTimeout seconds.
 	HTTPShutdownTimeout time.Duration
 	// PacketRoutines specifies the number of goroutines to spawn for processing packets
@@ -147,10 +148,12 @@ func NewServer(handler Handler) *Server {
 // TLS schemes use [Server.TLSConfig] and return [ErrMissingTLSConfig] if no source
 // of certificates is configured. HTTP and HTTPS use [Server.HTTPErrorLog].
 //
-// For HTTP and HTTPS, cancellation returns [http.ErrServerClosed] after graceful
-// shutdown completes or the server forcibly closes connections when
-// [Server.HTTPShutdownTimeout] expires. For other listeners, cancellation closes
-// the listener, allowing active connections and goroutines to finish processing.
+// HTTP and HTTPS request contexts derive from ctx and carry its values.
+// Canceling ctx cancels these request contexts and starts shutdown. ListenAndServe
+// then returns [http.ErrServerClosed] after graceful shutdown completes or the
+// server forcibly closes connections when [Server.HTTPShutdownTimeout] expires.
+// For other listeners, cancellation closes the listener, allowing active
+// connections and goroutines to finish processing.
 //
 // It is safe to call ListenAndServe multiple times concurrently with non-conflicting listening URIs.
 //
@@ -257,6 +260,7 @@ func (s *Server) listenAndServeHTTP(ctx context.Context, endpoint Endpoint, path
 		Handler:           httpMux,
 		ReadHeaderTimeout: s.HTTPReadTimeout,
 		ErrorLog:          s.HTTPErrorLog,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	if endpoint.TLS {
 		httpServer.TLSConfig = s.TLSConfig

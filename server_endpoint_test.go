@@ -47,7 +47,13 @@ func testServerCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 func startEndpointServer(t *testing.T, server *Server, uri, addr string) (cancel context.CancelFunc, done <-chan error) {
 	t.Helper()
 
-	ctx, cancel := context.WithCancel(t.Context())
+	return startEndpointServerWithContext(t.Context(), t, server, uri, addr)
+}
+
+func startEndpointServerWithContext(parent context.Context, t *testing.T, server *Server, uri, addr string) (cancel context.CancelFunc, done <-chan error) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(parent)
 	t.Cleanup(cancel)
 
 	result := make(chan error, 1)
@@ -203,6 +209,91 @@ func TestServerListenHTTPS(t *testing.T) {
 		assert.ErrorIs(t, err, http.ErrServerClosed)
 	case <-time.After(2 * time.Second):
 		t.Fatal("HTTPS listener did not stop")
+	}
+}
+
+func TestServerHTTPContext(t *testing.T) {
+	type contextKey struct{}
+
+	const value = "serve context value"
+
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			entered := make(chan any, 1)
+			handlerDone := make(chan error, 1)
+			testCtx := t.Context()
+			server := NewServer(&mockHandler{
+				handleFunc: func(ctx context.Context, _ *Request) (any, error) {
+					entered <- ctx.Value(contextKey{})
+
+					select {
+					case <-ctx.Done():
+					case <-testCtx.Done():
+					}
+
+					handlerDone <- ctx.Err()
+
+					return "finished", nil
+				},
+			})
+			server.HTTPShutdownTimeout = 30 * time.Second
+
+			client := &http.Client{}
+			defer client.CloseIdleConnections()
+
+			if scheme == "https" {
+				cert, roots := testServerCertificate(t)
+				server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+				client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
+			}
+
+			addr := findFreePort(t)
+			url := scheme + "://" + addr + "/rpc"
+			parent := context.WithValue(testCtx, contextKey{}, value)
+			cancel, done := startEndpointServerWithContext(parent, t, server, url, addr)
+
+			req, err := http.NewRequestWithContext(testCtx, http.MethodPost, url, strings.NewReader(endpointRPCRequest))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+
+			clientDone := make(chan error, 1)
+
+			go func() {
+				resp, err := client.Do(req)
+				if err == nil {
+					err = resp.Body.Close()
+				}
+
+				clientDone <- err
+			}()
+
+			select {
+			case got := <-entered:
+				assert.Equal(t, value, got, "handler context should carry the ListenAndServe context value")
+			case err := <-clientDone:
+				t.Fatalf("client returned before handler started: %v", err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("HTTP handler did not start")
+			}
+
+			cancel()
+
+			deadline := time.After(2 * time.Second)
+
+			select {
+			case err := <-handlerDone:
+				assert.ErrorIs(t, err, context.Canceled)
+			case <-deadline:
+				t.Fatal("HTTP handler context was not canceled at shutdown start")
+			}
+
+			select {
+			case err := <-done:
+				assert.ErrorIs(t, err, http.ErrServerClosed)
+			case <-deadline:
+				t.Fatal("ListenAndServe did not return after handler cancellation")
+			}
+		})
 	}
 }
 
