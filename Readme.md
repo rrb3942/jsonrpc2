@@ -146,8 +146,8 @@ Set `Server.TLSConfig` with a certificate or certificate callback to serve
 `https://localhost:8443/rpc` serves JSON-RPC over HTTPS at `/rpc`.
 Set `Server.HTTPErrorLog` to receive HTTP and HTTPS server errors, including
 TLS handshake failures. HTTP and HTTPS request contexts inherit values from the
-`ListenAndServe` context. Canceling the `ListenAndServe` context cancels these
-request contexts and starts shutdown. `Server.HTTPShutdownTimeout` bounds the
+`ListenAndServe` context and are canceled when shutdown starts, whether the
+context is canceled or serving fails. `Server.HTTPShutdownTimeout` bounds the
 wait for handlers that ignore cancellation.
 
 ## Message size limits

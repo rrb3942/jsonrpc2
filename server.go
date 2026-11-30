@@ -148,10 +148,10 @@ func NewServer(handler Handler) *Server {
 // TLS schemes use [Server.TLSConfig] and return [ErrMissingTLSConfig] if no source
 // of certificates is configured. HTTP and HTTPS use [Server.HTTPErrorLog].
 //
-// HTTP and HTTPS request contexts derive from ctx and carry its values.
-// Canceling ctx cancels these request contexts and starts shutdown. ListenAndServe
-// then returns [http.ErrServerClosed] after graceful shutdown completes or the
-// server forcibly closes connections when [Server.HTTPShutdownTimeout] expires.
+// HTTP and HTTPS request contexts carry values from ctx and are canceled when
+// shutdown starts, whether ctx is canceled or serving fails. On ctx cancellation,
+// ListenAndServe returns [http.ErrServerClosed] after graceful shutdown completes
+// or the server forcibly closes connections when [Server.HTTPShutdownTimeout] expires.
 // For other listeners, cancellation closes the listener, allowing active
 // connections and goroutines to finish processing.
 //
@@ -260,7 +260,7 @@ func (s *Server) listenAndServeHTTP(ctx context.Context, endpoint Endpoint, path
 		Handler:           httpMux,
 		ReadHeaderTimeout: s.HTTPReadTimeout,
 		ErrorLog:          s.HTTPErrorLog,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return shutdownCtx },
 	}
 	if endpoint.TLS {
 		httpServer.TLSConfig = s.TLSConfig
