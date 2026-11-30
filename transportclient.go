@@ -31,13 +31,8 @@ type TransportClient struct {
 // replies arrive without matching IDs to requests, so a duplicate or stray
 // datagram can be returned by a later call, as in v0.1.x.
 func NewTransportClientIO(stream io.ReadWriter) *TransportClient {
-	if conn, ok := stream.(net.Conn); ok {
-		if addr := conn.LocalAddr(); addr != nil {
-			network := addr.Network()
-			if isDatagramNetwork(network) || network == unixpacketNetwork {
-				stream = wrapRecordStream(conn)
-			}
-		}
+	if conn, network := connNetwork(stream); isDatagramNetwork(network) || network == unixpacketNetwork {
+		stream = &datagramStream{Conn: conn}
 	}
 
 	client := &TransportClient{stream: stream, decoder: jsontext.NewDecoder(stream, wireJSONOptions)}
@@ -48,12 +43,7 @@ func NewTransportClientIO(stream io.ReadWriter) *TransportClient {
 	return client
 }
 
-// wrapRecordStream buffers whole records because socket reads truncate records to the read buffer.
-func wrapRecordStream(conn net.Conn) *datagramStream {
-	return &datagramStream{Conn: conn}
-}
-
-// datagramStream receives a whole datagram before serving the decoder's smaller reads.
+// datagramStream buffers whole records because socket reads truncate records to the read buffer.
 type datagramStream struct {
 	net.Conn
 	pending []byte

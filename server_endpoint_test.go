@@ -310,7 +310,17 @@ func TestServerTLSConfigKeepsPlaintextSchemes(t *testing.T) {
 
 	t.Run("tcp", func(t *testing.T) {
 		addr := findFreePort(t)
-		startEndpointServer(t, server, "tcp:"+addr, addr)
+		stopServer, done := startEndpointServer(t, server, "tcp:"+addr, addr)
+		t.Cleanup(func() {
+			stopServer()
+
+			select {
+			case err := <-done:
+				assert.ErrorIs(t, err, net.ErrClosed)
+			case <-time.After(2 * time.Second):
+				t.Error("TCP listener did not stop")
+			}
+		})
 
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
@@ -334,7 +344,17 @@ func TestServerTLSConfigKeepsPlaintextSchemes(t *testing.T) {
 	t.Run("http", func(t *testing.T) {
 		addr := findFreePort(t)
 		url := "http://" + addr + "/rpc"
-		startEndpointServer(t, server, url, addr)
+		stopServer, done := startEndpointServer(t, server, url, addr)
+		t.Cleanup(func() {
+			stopServer()
+
+			select {
+			case err := <-done:
+				assert.ErrorIs(t, err, http.ErrServerClosed)
+			case <-time.After(2 * time.Second):
+				t.Error("HTTP listener did not stop")
+			}
+		})
 
 		client := &http.Client{Timeout: 2 * time.Second}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(endpointRPCRequest))

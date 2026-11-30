@@ -87,10 +87,8 @@ type RPCServer struct {
 // On unixpacket connections, an incoming record larger than [DefaultPacketBufferSize]
 // returns [ErrJSONTooLarge]. [RPCServer.MaxMessageSize] also applies to decoded messages.
 func NewStreamServer(rw io.ReadWriter, handler Handler) *RPCServer {
-	if conn, ok := rw.(net.Conn); ok {
-		if addr := conn.LocalAddr(); addr != nil && addr.Network() == unixpacketNetwork {
-			rw = wrapRecordStream(conn)
-		}
+	if conn, network := connNetwork(rw); network == unixpacketNetwork {
+		rw = &datagramStream{Conn: conn}
 	}
 
 	rp := &RPCServer{stream: rw, Handler: handler, Callbacks: Callbacks{OnHandlerPanic: DefaultOnHandlerPanic}}

@@ -3,6 +3,7 @@ package jsonrpc2
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"strings"
@@ -60,6 +61,20 @@ var endpointSchemes = map[string]struct {
 	"unixpacket": {endpoint: Endpoint{Network: unixpacketNetwork}, kind: unixAddress},
 	"http":       {endpoint: Endpoint{Network: tcpNetwork, HTTP: true}, kind: httpAddress},
 	"https":      {endpoint: Endpoint{Network: tcpNetwork, TLS: true, HTTP: true}, kind: httpAddress},
+}
+
+func connNetwork(rw io.ReadWriter) (conn net.Conn, network string) {
+	conn, ok := rw.(net.Conn)
+	if !ok {
+		return nil, ""
+	}
+
+	addr := conn.LocalAddr()
+	if addr == nil {
+		return nil, ""
+	}
+
+	return conn, addr.Network()
 }
 
 func isDatagramNetwork(network string) bool {

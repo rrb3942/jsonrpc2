@@ -45,7 +45,7 @@ var ErrMissingTLSConfig = errors.New("jsonrpc2: TLSConfig has no Certificates, G
 // and dispatching them to a configured [Handler]. It simplifies setting up
 // listeners for various network protocols (TCP, TLS, UDP, Unix sockets, HTTP, HTTPS).
 //
-// For stream-based protocols (TCP, TLS, unix, unixpacket), it accepts connections and creates
+// For stream-based protocols (TCP, TLS, Unix, unixpacket), it accepts connections and creates
 // a dedicated [*RPCServer] instance and goroutine for each connection.
 // For packet-based protocols (UDP, Unixgram), it typically uses multiple
 // goroutines (controlled by PacketRoutines) reading from a single [net.PacketConn],
