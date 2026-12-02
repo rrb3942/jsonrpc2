@@ -62,11 +62,12 @@ func main() {
 	mux.RegisterFunc("echo", echoHandler) // Register the "echo" method
 
 	server := jsonrpc2.NewServer(mux)
+	server.OnListen = func(_ string, addr net.Addr) {
+		log.Printf("JSON-RPC server listening on %s", addr)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	log.Println("JSON-RPC server listening on :9090")
 
 	// Run the server until context is cancelled
 	// ListenAndServe handles listener creation and shutdown.

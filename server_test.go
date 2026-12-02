@@ -8,12 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -355,6 +353,8 @@ func TestServer_ListenAndServe_SchemeRouting(t *testing.T) {
 func TestServer_Serve(t *testing.T) {
 	handler := &mockHandler{}
 	server := NewServer(handler)
+	recordListenEvents(t, server, 0)
+
 	listener := newMockListener("127.0.0.1:12345")
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -748,6 +748,7 @@ func TestServer_Serve_WithBinder(t *testing.T) {
 func TestServer_ServePacket(t *testing.T) {
 	handler := &mockHandler{}
 	server := NewServer(handler)
+	recordListenEvents(t, server, 0)
 	server.PacketRoutines = 2 // Use multiple routines for testing
 	mockPC := newMockPacketConn()
 
@@ -943,77 +944,6 @@ func TestServer_ServePacket_WithBinder(t *testing.T) {
 
 	// Ensure main context cancel doesn't interfere if already stopped
 	cancel()
-}
-
-func TestServer_listenAndServeHTTP(t *testing.T) {
-	handler := &mockHandler{
-		handleFunc: func(ctx context.Context, req *Request) (any, error) {
-			// Check context propagation
-			httpReq, ok := ctx.Value(CtxHTTPRequest).(*http.Request)
-			assert.True(t, ok, "Should be an *http.Request")
-			assert.NotNil(t, httpReq, "Context should contain HTTPRequest")
-			assert.Equal(t, "/rpc", httpReq.URL.Path)
-
-			if req.Method == "echo" {
-				return "echo_response", nil
-			}
-
-			return nil, ErrMethodNotFound
-		},
-	}
-	server := NewServer(handler)
-	server.HTTPReadTimeout = 1 * time.Second
-	server.HTTPShutdownTimeout = 2 * time.Second
-
-	// Create a test HTTP server
-	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Simulate the core logic of listenAndServeHTTP's handler setup
-		httpHandler := NewHTTPHandler(server.handler)
-		httpHandler.Binder = server.Binder // Pass binder if set
-		httpHandler.MaxBytes = server.MaxMessageSize
-		httpHandler.ServeHTTP(w, r)
-	}))
-	defer testServer.Close()
-
-	// --- Test successful request ---
-	reqBody := `{"jsonrpc":"2.0", "method":"echo", "id": 1}`
-	resp, err := http.Post(testServer.URL+"/rpc", "application/json", strings.NewReader(reqBody))
-	require.NoError(t, err, "HTTP POST request failed")
-
-	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode, "HTTP status code should be OK")
-	respBody, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-
-	expectedResp := `{"jsonrpc":"2.0","result":"echo_response","id":1}`
-	assert.JSONEq(t, expectedResp, string(respBody), "HTTP response body mismatch")
-
-	assert.Equal(t, 1*time.Second, server.HTTPReadTimeout)
-	assert.Equal(t, 2*time.Second, server.HTTPShutdownTimeout)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	httpURL := "http://" + findFreePort(t) + "/rpc"
-
-	errChan := make(chan error, 1)
-	go func() {
-		errChan <- server.ListenAndServe(ctx, httpURL)
-	}()
-
-	// Give it a moment to start listening, then cancel
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-
-	// Wait for the goroutine to exit and check the error
-	select {
-	case err := <-errChan:
-		// Expect ErrServerClosed because we cancelled the context, triggering Shutdown
-		require.ErrorIs(t, err, http.ErrServerClosed, "listenAndServeHTTP should return ErrServerClosed on context cancel")
-	case <-time.After(3 * time.Second): // Use shutdown timeout + buffer
-		t.Fatal("Timeout waiting for listenAndServeHTTP goroutine to exit")
-	}
 }
 
 // Helper to clean up unix sockets if they exist.

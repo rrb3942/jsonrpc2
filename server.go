@@ -72,6 +72,16 @@ type Server struct {
 	// The default, nil, makes Serve retry silently.
 	OnAcceptError func(err error, delay time.Duration)
 
+	// OnListen, if non-nil, runs synchronously once per successful [Server.ListenAndServe]
+	// startup before serving clients. It receives the original URI and the bound
+	// socket's local address, including the assigned port if the URI specified port 0.
+	// For HTTP and HTTPS, startup requires listener registration. Shutdown can
+	// prevent registration and skip the hook. Cancellation can also race with
+	// notification after registration.
+	// Configure the hook before serving. It must return promptly and may be called
+	// concurrently by separate ListenAndServe calls on the same Server.
+	OnListen func(listenURI string, addr net.Addr)
+
 	// TLSConfig supplies server certificates and TLS settings for tls, tls4, tls6, and https.
 	TLSConfig *tls.Config
 	// HTTPErrorLog is passed to [http.Server.ErrorLog] for http and https.
@@ -204,12 +214,17 @@ func (s *Server) ListenAndServe(ctx context.Context, listenURI string) error {
 		return ErrMissingTLSConfig
 	}
 
-	if endpoint.HTTP {
-		return s.listenAndServeHTTP(ctx, endpoint, path)
-	}
-
 	if isDatagramNetwork(endpoint.Network) {
-		return s.listenAndServePacket(ctx, endpoint.Network, endpoint.Address)
+		pc, listenErr := net.ListenPacket(endpoint.Network, endpoint.Address)
+		if listenErr != nil {
+			return listenErr
+		}
+
+		if s.OnListen != nil {
+			s.OnListen(listenURI, pc.LocalAddr())
+		}
+
+		return s.ServePacket(ctx, pc)
 	}
 
 	ln, err := net.Listen(endpoint.Network, endpoint.Address)
@@ -217,8 +232,16 @@ func (s *Server) ListenAndServe(ctx context.Context, listenURI string) error {
 		return err
 	}
 
+	if endpoint.HTTP {
+		return s.serveHTTP(ctx, ln, listenURI, path, endpoint.TLS)
+	}
+
 	if endpoint.TLS {
 		ln = tls.NewListener(ln, s.TLSConfig)
+	}
+
+	if s.OnListen != nil {
+		s.OnListen(listenURI, ln.Addr())
 	}
 
 	return s.Serve(ctx, ln)
@@ -229,23 +252,8 @@ func hasServerCertificate(cfg *tls.Config) bool {
 	return cfg != nil && (len(cfg.Certificates) != 0 || cfg.GetCertificate != nil || cfg.GetConfigForClient != nil)
 }
 
-// listenAndServePacket is an internal helper that listens on a packet-oriented network (UDP, Unixgram)
-// and then calls ServePacket.
-func (s *Server) listenAndServePacket(ctx context.Context, network, addr string) error {
-	pc, err := net.ListenPacket(network, addr)
-	if err != nil {
-		return err
-	}
-
-	return s.ServePacket(ctx, pc)
-}
-
-// listenAndServeHTTP serves HTTP or HTTPS with an HTTPHandler and shuts down when ctx is canceled.
-func (s *Server) listenAndServeHTTP(ctx context.Context, endpoint Endpoint, path string) error {
-	ln, err := net.Listen(endpoint.Network, endpoint.Address)
-	if err != nil {
-		return err
-	}
+func (s *Server) serveHTTP(ctx context.Context, ln net.Listener, listenURI, path string, useTLS bool) error {
+	// ServeTLS can return before taking ownership of the listener.
 	defer ln.Close()
 
 	shutdownCtx, stop := context.WithCancel(ctx)
@@ -260,9 +268,16 @@ func (s *Server) listenAndServeHTTP(ctx context.Context, endpoint Endpoint, path
 		Handler:           httpMux,
 		ReadHeaderTimeout: s.HTTPReadTimeout,
 		ErrorLog:          s.HTTPErrorLog,
-		BaseContext:       func(net.Listener) context.Context { return shutdownCtx },
+		BaseContext: func(ln net.Listener) context.Context {
+			// Report startup after HTTP and TLS setup succeed.
+			if s.OnListen != nil {
+				s.OnListen(listenURI, ln.Addr())
+			}
+
+			return shutdownCtx
+		},
 	}
-	if endpoint.TLS {
+	if useTLS {
 		httpServer.TLSConfig = s.TLSConfig
 	}
 
@@ -278,7 +293,8 @@ func (s *Server) listenAndServeHTTP(ctx context.Context, endpoint Endpoint, path
 		}
 	})
 
-	if endpoint.TLS {
+	var err error
+	if useTLS {
 		err = httpServer.ServeTLS(ln, "", "")
 	} else {
 		err = httpServer.Serve(ln)
