@@ -6,9 +6,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 )
@@ -19,7 +21,7 @@ import (
 type ContextKey int
 
 const (
-	// CtxNetConn is the context key for the underlying [net.Conn] in stream-based servers ([Server.Serve]).
+	// CtxNetConn is the context key for the underlying [net.Conn] in stream-based servers ([Server.Serve], [Server.ServeDetached]).
 	CtxNetConn ContextKey = iota
 	// CtxNetPacketConn is the context key for the underlying [net.PacketConn] in packet-based servers ([Server.ServePacket]).
 	CtxNetPacketConn
@@ -41,6 +43,13 @@ const (
 // ErrMissingTLSConfig indicates that a TLS listener lacks a source of server certificates.
 var ErrMissingTLSConfig = errors.New("jsonrpc2: TLSConfig has no Certificates, GetCertificate, or GetConfigForClient")
 
+// ErrServerClosed is returned by [Server.ServeDetached] after [Server.ShutdownDetached]
+// has been called, unless ServeDetached's ctx is already done. It is also the cause,
+// as reported by [context.Cause], of the connection contexts ShutdownDetached cancels.
+// It is distinct from [http.ErrServerClosed], which [Server.ListenAndServe] returns
+// for http and https.
+var ErrServerClosed = errors.New("jsonrpc2: Server closed")
+
 // Server manages listening for incoming JSON-RPC 2.0 connections or packets
 // and dispatching them to a configured [Handler]. It simplifies setting up
 // listeners for various network protocols (TCP, TLS, UDP, Unix sockets, HTTP, HTTPS).
@@ -52,8 +61,16 @@ var ErrMissingTLSConfig = errors.New("jsonrpc2: TLSConfig has no Certificates, G
 // each served by an [*RPCServer].
 // For HTTP and HTTPS, it sets up an [net/http.Server] using an [HTTPHandler].
 //
+// [Server.Serve], [Server.ServePacket], and [Server.ListenAndServe] tie what they
+// start to the context of the call. [Server.ServeDetached] ties only its accept
+// loop to that context and keeps the accepted connections until they end or
+// [Server.ShutdownDetached] ends them, so listeners can be added and removed
+// without dropping clients.
+//
 // Use [NewServer] to create instances. Configure limits, timeouts, a [Binder], and the number of packet
 // processing routines on the Server before serving.
+//
+// A Server must not be copied after first use.
 type Server struct {
 	// handler is the core [Handler] responsible for processing incoming RPC requests.
 	// This is mandatory and set via NewServer.
@@ -63,13 +80,13 @@ type Server struct {
 	// called just before an RPCServer starts processing requests for a connection or packet stream.
 	Binder Binder
 
-	// OnAcceptError, if non-nil, is called by [Server.Serve] once per temporary
-	// Accept error it retries, with the error and backoff delay, synchronously
+	// OnAcceptError, if non-nil, is called by [Server.Serve] and [Server.ServeDetached]
+	// once per temporary Accept error they retry, with the error and backoff delay, synchronously
 	// before waiting. It corresponds to the [http.Server.ErrorLog] message
 	// "http: Accept error: %v; retrying in %v". Permanent Accept errors are only
 	// returned. The hook must not block for long because it delays the retry,
-	// and it may be called concurrently when Serve runs on multiple listeners.
-	// The default, nil, makes Serve retry silently.
+	// and it may be called concurrently when serving multiple listeners.
+	// With the default nil hook, retries are silent.
 	OnAcceptError func(err error, delay time.Duration)
 
 	// OnListen, if non-nil, runs synchronously once per successful [Server.ListenAndServe]
@@ -87,6 +104,10 @@ type Server struct {
 	// HTTPErrorLog is passed to [http.Server.ErrorLog] for http and https.
 	// A nil value uses net/http's default logger.
 	HTTPErrorLog *log.Logger
+
+	// The detached lifecycle state (stops, idle, and closed) is guarded by mu.
+	stops map[*context.CancelCauseFunc]struct{}
+	idle  chan struct{}
 
 	// MaxMessageSize bounds the bytes in a message. On streams it includes
 	// whitespace before the value. It is copied to each stream or packet [RPCServer],
@@ -109,6 +130,9 @@ type Server struct {
 	// when using ServePacket or ListenAndServe with UDP/Unixgram schemes.
 	// Defaults to min(runtime.NumCPU(), runtime.GOMAXPROCS()).
 	PacketRoutines int
+
+	mu     sync.Mutex
+	closed bool
 }
 
 // NewServer creates a new [*Server] configured with the provided [Handler].
@@ -350,8 +374,177 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	return errors.Join(err, sctx.Err())
 }
 
-// acceptLoop shares the retry policy while leaving connection ownership to the caller.
-func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, serve func(net.Conn)) error {
+// ServeDetached accepts connections from ln and serves each one as [Server.Serve]
+// does, but ctx controls only the accept loop. Accepted connections belong to the
+// Server: they outlive ctx and this call, and run until they end on their own (the
+// peer closes, [Server.IdleTimeout] expires, a [Binder]'s stop function is called)
+// or [Server.ShutdownDetached] is called.
+//
+// A connection's context carries ctx's values and the [net.Conn] under [CtxNetConn].
+// It does not carry ctx's cancellation or deadline.
+//
+// ServeDetached closes ln before it returns. It returns, in order of precedence:
+//   - nil if ctx is done when the loop stops, whatever error Accept returned, so a
+//     listener that closes itself when ctx is canceled still yields nil, and even if
+//     ShutdownDetached was also called;
+//   - [ErrServerClosed] when ShutdownDetached ended the loop or was called before
+//     ServeDetached (ln is then closed without being accepted from);
+//   - otherwise the Accept error that ended the loop, unchanged. If something other
+//     than ServeDetached closed ln while ctx was live, that is typically an error
+//     matching [net.ErrClosed].
+//
+// Temporary Accept errors are retried with backoff and reported to
+// [Server.OnAcceptError] exactly as in Serve.
+//
+// ServeDetached may be called concurrently with different listeners. Calls start
+// and stop independently: a call may start while others serve or after earlier
+// calls on the same Server have returned. Connections accepted by a call that has
+// returned keep being served, and ShutdownDetached still ends and waits for them.
+func (s *Server) ServeDetached(ctx context.Context, ln net.Listener) error {
+	lctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+
+	if !s.track(&stop) {
+		_ = ln.Close()
+
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		return ErrServerClosed
+	}
+	// Keep the loop registered until the listener has closed.
+	defer s.untrack(&stop)
+
+	closeListener := sync.OnceFunc(func() { _ = ln.Close() })
+	defer closeListener()
+
+	context.AfterFunc(lctx, closeListener) // unblocks Accept on ctx end or shutdown
+
+	base := context.WithoutCancel(ctx)
+
+	err := s.acceptLoop(lctx, ln, func(conn net.Conn) {
+		cctx, connStop := context.WithCancelCause(context.WithValue(base, CtxNetConn, conn))
+
+		if !s.track(&connStop) {
+			connStop(ErrServerClosed)
+
+			_ = conn.Close()
+
+			return
+		}
+		go func() {
+			defer s.untrack(&connStop)
+
+			s.serveConn(cctx, connStop, conn)
+		}()
+	})
+
+	// A caller-owned Close can wake Accept before cancellation reaches lctx.
+	switch {
+	case ctx.Err() != nil:
+		return nil
+	case errors.Is(context.Cause(lctx), ErrServerClosed):
+		return ErrServerClosed
+	default:
+		return err
+	}
+}
+
+// ShutdownDetached ends everything [Server.ServeDetached] started. It stops every
+// ServeDetached accept loop, cancels the context of each connection they accepted
+// with cause [ErrServerClosed], and waits for the loops to return and the
+// connections to finish. Requests in flight are canceled, not drained.
+//
+// ShutdownDetached does not stop [Server.Serve], [Server.ListenAndServe],
+// [Server.ServePacket], or the connections they serve.
+//
+// A nil return means every accept loop admitted before ShutdownDetached closed its
+// listener and returned, and every connection they accepted has finished. A
+// ServeDetached call that ShutdownDetached refuses is not waited for; it closes its
+// listener before it returns. If the caller also closes an admitted listener
+// concurrently, the socket is released once ShutdownDetached has returned nil
+// and the caller's Close has returned.
+//
+// If ctx is done before everything has finished, ShutdownDetached returns ctx.Err().
+// Everything it covers stays canceled, but work already under way may continue:
+// what is still running is waiting for caller code or the transport (a Handler,
+// Binder, callback, or a listener's or connection's Accept, Read, Write, or Close),
+// and a later call waits for it again. Code the Server runs for a
+// detached loop or connection (Handler, Binder, Callbacks, OnAcceptError) must call
+// ShutdownDetached from another goroutine, or the call cannot finish.
+//
+// A connection context that ShutdownDetached cancels has cause [ErrServerClosed]; a
+// context already canceled earlier, for example by a Binder's stop, keeps its cause.
+//
+// ShutdownDetached is permanent: afterwards ServeDetached closes its listener and
+// returns ErrServerClosed (nil if its ctx is already done). It may be called more
+// than once and concurrently. If nothing is running when it is called, it returns
+// nil even if ctx is already done.
+func (s *Server) ShutdownDetached(ctx context.Context) error {
+	s.mu.Lock()
+
+	s.closed = true
+	if len(s.stops) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+
+	stops := slices.Collect(maps.Keys(s.stops))
+	if s.idle == nil {
+		s.idle = make(chan struct{})
+	}
+
+	idle := s.idle
+	s.mu.Unlock()
+
+	// Cancel outside mu because the parent context can run caller code.
+	for _, stop := range stops {
+		(*stop)(ErrServerClosed)
+	}
+
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// track registers stop unless ShutdownDetached has run.
+func (s *Server) track(stop *context.CancelCauseFunc) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return false
+	}
+
+	if s.stops == nil {
+		s.stops = make(map[*context.CancelCauseFunc]struct{})
+	}
+
+	s.stops[stop] = struct{}{}
+
+	return true
+}
+
+// untrack closes idle when the last registered operation finishes after shutdown.
+func (s *Server) untrack(stop *context.CancelCauseFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.stops, stop)
+
+	if len(s.stops) == 0 && s.idle != nil {
+		close(s.idle)
+	}
+}
+
+// acceptLoop retries temporary Accept errors as [http.Server.Serve] does.
+// It runs handle on the accept goroutine, delaying the next Accept until handle returns.
+// It returns the bare Accept error that ended the loop. Callers add context errors themselves.
+func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, handle func(net.Conn)) error {
 	var tempDelay time.Duration
 
 	for {
@@ -383,11 +576,11 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, serve func(net
 
 		tempDelay = 0
 
-		serve(conn)
+		handle(conn)
 	}
 }
 
-// serveConn lets callers choose the connection context while sharing RPC setup.
+// serveConn sets up and runs the RPC server with the given context. It calls stop when it returns.
 func (s *Server) serveConn(ctx context.Context, stop context.CancelCauseFunc, conn net.Conn) {
 	defer stop(nil)
 
