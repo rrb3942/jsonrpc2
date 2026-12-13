@@ -650,6 +650,77 @@ func TestServer_Serve_ReturnsPermanentAcceptError(t *testing.T) {
 	})
 }
 
+func TestServer_Serve_OutsideListenerCloseCancelsConns(t *testing.T) {
+	ln := newMockListener("127.0.0.1:0")
+	defer ln.Close()
+
+	server := NewServer(NewFuncHandler(testHandler))
+	ctx := t.Context()
+	done := runAsync(func() error { return server.Serve(ctx, ln) })
+	client := injectPipe(t, ln)
+	pingConn(t, client)
+	require.NoError(t, ln.Close())
+
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, net.ErrClosed, "Serve after listener close")
+	case <-time.After(serverTestTimeout):
+		t.Fatal("Serve did not return after listener close")
+	}
+
+	_ = client.SetReadDeadline(time.Now())
+
+	var buf [1]byte
+
+	_, err := client.Read(buf[:])
+	assert.ErrorIs(t, err, io.EOF, "read after Serve returned")
+}
+
+func TestServer_Serve_PermanentAcceptErrorCancelsConns(t *testing.T) {
+	ln := newMockListener("127.0.0.1:0")
+	defer ln.Close()
+
+	acceptErr := errors.New("accept boom")
+	failAccept := make(chan struct{})
+	first := true
+	listener := &acceptFuncListener{
+		mockListener: ln,
+		accept: func() (net.Conn, error) {
+			if first {
+				first = false
+				return ln.Accept()
+			}
+
+			select {
+			case <-failAccept:
+				return nil, acceptErr
+			case <-ln.closeChan:
+				return nil, net.ErrClosed
+			}
+		},
+	}
+	server := NewServer(NewFuncHandler(testHandler))
+	ctx := t.Context()
+	done := runAsync(func() error { return server.Serve(ctx, listener) })
+	client := injectPipe(t, ln)
+	pingConn(t, client)
+	close(failAccept)
+
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, acceptErr, "Serve after permanent Accept error")
+	case <-time.After(serverTestTimeout):
+		t.Fatal("Serve did not return after permanent Accept error")
+	}
+
+	_ = client.SetReadDeadline(time.Now())
+
+	var buf [1]byte
+
+	_, err := client.Read(buf[:])
+	assert.ErrorIs(t, err, io.EOF, "read after Serve returned")
+}
+
 // mockBinder for testing Binder integration.
 //
 //nolint:containedctx //For testing

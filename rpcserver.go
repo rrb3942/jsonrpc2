@@ -266,6 +266,11 @@ func (rp *RPCServer) exit(ctx context.Context, err error) error {
 // syntax error gets a Parse Error reply and then serving stops (a frame cut short
 // by EOF gets no reply), while a packet server's Parse Error and Message too large
 // replies are best effort, skipped without a sender address, and serving continues.
+// On cancellation, Run tries to interrupt a blocked stream Read by setting an
+// immediate read deadline, or by closing a stream that supports Close and lacks
+// either deadline method. If the read deadline setter fails, as on an [os.File]
+// without poller support ([os.ErrNoDeadline]), the Read continues until the peer
+// sends data or closes.
 // WaitOnClose decides when shutdown cancels handlers. Run calls [Callbacks.OnExit]
 // after cleanup.
 func (rp *RPCServer) Run(ctx context.Context) error {

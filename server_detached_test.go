@@ -107,7 +107,7 @@ func pingConn(t *testing.T, client net.Conn) {
 	assert.JSONEq(t, pingReply, reply)
 }
 
-func assertDetachedEOF(t *testing.T, client net.Conn) {
+func assertPeerEOF(t *testing.T, client net.Conn) {
 	t.Helper()
 
 	// net.Pipe can already be closed by the server when setting the deadline.
@@ -116,7 +116,7 @@ func assertDetachedEOF(t *testing.T, client net.Conn) {
 	var buf [1]byte
 
 	_, err := client.Read(buf[:])
-	assert.ErrorIs(t, err, io.EOF, "read after detached connection stopped")
+	assert.ErrorIs(t, err, io.EOF, "read after peer connection stopped")
 }
 
 func TestServerDetachedConnOutlivesLoop(t *testing.T) {
@@ -200,7 +200,7 @@ func TestServerDetachedConnEndsOnItsOwn(t *testing.T) {
 		assert.NoError(t, <-done, "ServeDetached after listener cancellation")
 
 		firstBinding.stop(context.Canceled)
-		assertDetachedEOF(t, first)
+		assertPeerEOF(t, first)
 		<-firstBinding.exited
 
 		pingConn(t, second)
@@ -270,7 +270,7 @@ func TestServerDetachedAddRemoveLoops(t *testing.T) {
 		}
 
 		for _, client := range []net.Conn{clientA, clientB, clientC, extraA, extraC, clientD} {
-			assertDetachedEOF(t, client)
+			assertPeerEOF(t, client)
 		}
 	})
 }
@@ -950,8 +950,8 @@ func TestServerDetachedShrinkThenGrow(t *testing.T) {
 		synctest.Wait()
 		require.NoError(t, shutdownDetached(t, server))
 
-		assertDetachedEOF(t, clientA)
-		assertDetachedEOF(t, clientB)
+		assertPeerEOF(t, clientA)
+		assertPeerEOF(t, clientB)
 		assert.Len(t, exited, 2, "OnExit count at ShutdownDetached return")
 		assert.ErrorIs(t, <-doneB, ErrServerClosed, "ServeDetached B after shutdown")
 	})
