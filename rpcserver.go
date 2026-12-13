@@ -273,9 +273,10 @@ func (rp *RPCServer) exit(ctx context.Context, err error) error {
 // without poller support ([os.ErrNoDeadline]), the Read continues until the peer
 // sends data or closes.
 // Once Run observes that ctx is canceled, it discards what it reads without
-// dispatching, replying, or calling [Callbacks.OnDecodingError], even when a Read
-// completed before the interrupt took effect; a message read just before a
-// concurrent cancel may still be dispatched.
+// dispatching, replying, calling [Callbacks.OnDecodingError], or returning an
+// error for malformed or oversized content; a stream frame cut short by EOF
+// still returns an error matching [io.ErrUnexpectedEOF]. A message read just
+// before a concurrent cancel may still be dispatched.
 // WaitOnClose decides when shutdown cancels handlers. Run calls [Callbacks.OnExit]
 // after cleanup.
 func (rp *RPCServer) Run(ctx context.Context) error {
@@ -363,8 +364,13 @@ func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) 
 	for sctx.Err() == nil {
 		msg, err := next()
 
-		// A Read can complete before the interrupt takes effect.
+		// A Read can complete before the interrupt takes effect. Discarding
+		// its content after cancellation also discards errors about that content.
 		if ctxErr := sctx.Err(); ctxErr != nil {
+			if rp.isContentError(err) {
+				return ctxErr
+			}
+
 			return cmp.Or(err, ctxErr)
 		}
 
@@ -381,17 +387,29 @@ func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) 
 	return sctx.Err()
 }
 
-func (rp *RPCServer) handleReadError(ctx, transportCtx context.Context, msg message, err error, waitBeforeParseError func()) bool {
-	switch {
-	case errors.Is(err, ErrJSONTooLarge):
-		rp.sendResponse(ctx, transportCtx, NewResponseError(ErrMessageTooLarge), msg.from)
-	case rp.packet == nil && errors.Is(err, io.ErrUnexpectedEOF):
-		return false
-	default:
-		if _, ok := errors.AsType[*jsontext.SyntacticError](err); !ok {
-			return false
-		}
+func (rp *RPCServer) isContentError(err error) bool {
+	if errors.Is(err, ErrJSONTooLarge) {
+		return true
+	}
 
+	// A stream frame cut short by EOF means the peer went away, not bad content.
+	if rp.packet == nil && errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+
+	_, ok := errors.AsType[*jsontext.SyntacticError](err)
+
+	return ok
+}
+
+func (rp *RPCServer) handleReadError(ctx, transportCtx context.Context, msg message, err error, waitBeforeParseError func()) bool {
+	if !rp.isContentError(err) {
+		return false
+	}
+
+	if errors.Is(err, ErrJSONTooLarge) {
+		rp.sendResponse(ctx, transportCtx, NewResponseError(ErrMessageTooLarge), msg.from)
+	} else {
 		if rp.packet == nil {
 			waitBeforeParseError()
 		}

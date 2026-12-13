@@ -285,12 +285,13 @@ var _ net.PacketConn = (*mockPacketConn)(nil)
 
 func TestRPCServer_Run_ReadAfterCancel_Packet(t *testing.T) {
 	for _, tt := range []struct {
-		want           error
 		name           string
+		input          string
 		maxMessageSize int64
 	}{
-		{name: "request"},
-		{name: "oversized", maxMessageSize: int64(len(reqPingBody) - 1), want: ErrJSONTooLarge},
+		{name: "request", input: reqPingBody},
+		{name: "oversized", input: reqPingBody, maxMessageSize: int64(len(reqPingBody) - 1)},
+		{name: "malformed", input: `]`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -318,16 +319,16 @@ func TestRPCServer_Run_ReadAfterCancel_Packet(t *testing.T) {
 				require.Empty(t, done, "Run returned before cancellation")
 				cancel()
 				synctest.Wait() // The interrupt tries SetReadDeadline before the datagram arrives.
-				conn.SendData([]byte(reqPingBody))
+				conn.SendData([]byte(tt.input))
 
 				synctest.Wait()
 				require.Len(t, done, 1, "Run did not return after ReadFrom")
 				err := <-done
 				assert.ErrorIs(t, err, context.Canceled)
+				assert.NotErrorIs(t, err, ErrJSONTooLarge, "Run(%q) after cancellation", tt.input)
 
-				if tt.want != nil {
-					assert.ErrorIs(t, err, tt.want)
-				}
+				syntaxErr, ok := errors.AsType[*jsontext.SyntacticError](err)
+				assert.False(t, ok, "Run(%q) after cancellation returned a syntax error: %v", tt.input, syntaxErr)
 
 				assert.Equal(t, conn.remoteAddr, packet.from, "ReadFrom sender")
 				assert.Zero(t, calls.Load(), "handler calls after cancellation")
@@ -592,6 +593,36 @@ func TestRPCServer_PacketClose(t *testing.T) {
 	assert.False(t, conn.closed)
 	assert.ErrorIs(t, rp.Close(), io.ErrClosedPipe)
 	assert.True(t, conn.closed)
+}
+
+func TestServer_ServePacket_ReadAfterCancel(t *testing.T) {
+	const input = `]`
+
+	synctest.Test(t, func(t *testing.T) {
+		conn := newMockPacketConn()
+		conn.readDeadlineErr = os.ErrNoDeadline
+		server := NewServer(NewFuncHandler(testHandler))
+		server.PacketRoutines = 1
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() { done <- server.ServePacket(ctx, conn) }()
+
+		synctest.Wait() // ServePacket's worker is blocked in ReadFrom.
+		require.Empty(t, done, "ServePacket returned before cancellation")
+		cancel()
+		synctest.Wait() // Let the interrupt attempt SetReadDeadline before sending.
+		conn.SendData([]byte(input))
+
+		synctest.Wait()
+		require.Len(t, done, 1, "ServePacket did not return after ReadFrom")
+		err := <-done
+		assert.ErrorIs(t, err, context.Canceled, "ServePacket(%q) after cancellation", input)
+		syntaxErr, ok := errors.AsType[*jsontext.SyntacticError](err)
+		assert.False(t, ok, "ServePacket(%q) after cancellation returned a syntax error: %v", input, syntaxErr)
+	})
 }
 
 func TestServer_ServePacket_ConcurrentRoutines(t *testing.T) {

@@ -55,17 +55,21 @@ func TestRPCServer_Run_ReadAfterCancel_Stream(t *testing.T) {
 	for _, tt := range []struct {
 		want           error
 		name           string
+		input          string
 		maxMessageSize int64
 		noRoutines     bool
 	}{
-		{name: "inline", noRoutines: true},
-		{name: "goroutine"},
-		{name: "oversized", maxMessageSize: int64(len(reqPingBody) - 1), want: ErrJSONTooLarge},
+		{name: "inline", input: reqPingBody + "\n", noRoutines: true},
+		{name: "goroutine", input: reqPingBody + "\n"},
+		{name: "oversized", input: reqPingBody + "\n", maxMessageSize: int64(len(reqPingBody) - 1)},
+		{name: "malformed", input: "]\n"},
+		{name: "eof", want: io.EOF},
+		{name: "truncated", input: `{"jsonrpc":"2.0"`, want: io.ErrUnexpectedEOF},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				release := make(chan struct{})
-				frame := strings.NewReader(reqPingBody + "\n")
+				frame := strings.NewReader(tt.input)
 				input := streamReadFunc(func(p []byte) (int, error) {
 					<-release
 					return frame.Read(p)
@@ -101,9 +105,13 @@ func TestRPCServer_Run_ReadAfterCancel_Stream(t *testing.T) {
 				require.Len(t, done, 1, "Run did not return after Read")
 				err := <-done
 				assert.ErrorIs(t, err, context.Canceled)
+				assert.NotErrorIs(t, err, ErrJSONTooLarge, "Run(%q) after cancellation", tt.input)
 
 				if tt.want != nil {
-					assert.ErrorIs(t, err, tt.want)
+					assert.ErrorIs(t, err, tt.want, "Run(%q) after cancellation", tt.input)
+				} else {
+					syntaxErr, ok := errors.AsType[*jsontext.SyntacticError](err)
+					assert.False(t, ok, "Run(%q) after cancellation returned a syntax error: %v", tt.input, syntaxErr)
 				}
 
 				assert.Zero(t, calls.Load(), "handler calls after cancellation")
