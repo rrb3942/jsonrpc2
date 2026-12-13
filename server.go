@@ -440,10 +440,13 @@ func (s *Server) ServeDetached(ctx context.Context, ln net.Listener) error {
 	})
 
 	// A caller-owned Close can wake Accept before cancellation reaches lctx.
+	// Read the cause first so a late shutdown cannot win using an earlier ctx.Err read.
+	cause := context.Cause(lctx)
+
 	switch {
 	case ctx.Err() != nil:
 		return nil
-	case errors.Is(context.Cause(lctx), ErrServerClosed):
+	case errors.Is(cause, ErrServerClosed):
 		return ErrServerClosed
 	default:
 		return err
@@ -452,15 +455,17 @@ func (s *Server) ServeDetached(ctx context.Context, ln net.Listener) error {
 
 // ShutdownDetached ends everything [Server.ServeDetached] started. It stops every
 // ServeDetached accept loop, cancels the context of each connection they accepted
-// with cause [ErrServerClosed], and waits for the loops to return and the
+// with cause [ErrServerClosed], and waits for the loops to stop and the
 // connections to finish. Requests in flight are canceled, not drained.
 //
 // ShutdownDetached does not stop [Server.Serve], [Server.ListenAndServe],
 // [Server.ServePacket], or the connections they serve.
 //
-// A nil return means every accept loop admitted before ShutdownDetached closed its
-// listener and returned, and every connection they accepted has finished. A
-// ServeDetached call that ShutdownDetached refuses is not waited for; it closes its
+// A nil return means every admitted accept loop has closed its listener and
+// stopped and every connection accepted by those loops has finished. An
+// admitted ServeDetached call may still be finishing deferred cleanup.
+//
+// A ServeDetached call that ShutdownDetached refuses is not waited for; it closes its
 // listener before it returns. If the caller also closes an admitted listener
 // concurrently, the socket is released once ShutdownDetached has returned nil
 // and the caller's Close has returned.
@@ -469,9 +474,10 @@ func (s *Server) ServeDetached(ctx context.Context, ln net.Listener) error {
 // Everything it covers stays canceled, but work already under way may continue:
 // what is still running is waiting for caller code or the transport (a Handler,
 // Binder, callback, or a listener's or connection's Accept, Read, Write, or Close),
-// and a later call waits for it again. Code the Server runs for a
-// detached loop or connection (Handler, Binder, Callbacks, OnAcceptError) must call
-// ShutdownDetached from another goroutine, or the call cannot finish.
+// and a later call waits for it again. A ShutdownDetached call from code the
+// Server runs for a detached loop or connection (Handler, Binder, Callbacks,
+// OnAcceptError) cannot succeed until that code returns, so call it from another
+// goroutine.
 //
 // A connection context that ShutdownDetached cancels has cause [ErrServerClosed]; a
 // context already canceled earlier, for example by a Binder's stop, keeps its cause.

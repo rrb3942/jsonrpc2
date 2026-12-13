@@ -171,15 +171,16 @@ func TestServerDetachedConnEndsOnItsOwn(t *testing.T) {
 		type binding struct {
 			stop   context.CancelCauseFunc
 			exited chan struct{}
+			done   <-chan struct{}
 		}
 
 		bound := make(chan binding, 1)
 		server := NewServer(NewFuncHandler(testHandler))
-		server.Binder = NewFuncBinder(func(_ context.Context, rpc *RPCServer, stop context.CancelCauseFunc) {
+		server.Binder = NewFuncBinder(func(ctx context.Context, rpc *RPCServer, stop context.CancelCauseFunc) {
 			exited := make(chan struct{})
 			rpc.Callbacks.OnExit = func(context.Context, error) { close(exited) }
 
-			bound <- binding{stop: stop, exited: exited}
+			bound <- binding{stop: stop, exited: exited, done: ctx.Done()}
 		})
 
 		ln := newMockListener(detachedTestAddr)
@@ -209,6 +210,12 @@ func TestServerDetachedConnEndsOnItsOwn(t *testing.T) {
 		require.NoError(t, second.Close())
 		<-secondBinding.exited
 		synctest.Wait()
+
+		select {
+		case <-thirdBinding.done:
+		default:
+			t.Error("connection context is still live after peer close and OnExit")
+		}
 
 		assert.NoError(t, server.ShutdownDetached(canceledDetachedContext(t)), "shutdown after all detached connections exited")
 	})
@@ -256,6 +263,7 @@ func TestServerDetachedAddRemoveLoops(t *testing.T) {
 
 		synctest.Wait()
 		require.NoError(t, shutdownDetached(t, server))
+		assert.Len(t, exited, clientsTotal, "OnExit count at ShutdownDetached return")
 
 		for _, done := range []<-chan error{doneA, doneC, doneD} {
 			assert.ErrorIs(t, <-done, ErrServerClosed, "ServeDetached after shutdown")
@@ -264,8 +272,6 @@ func TestServerDetachedAddRemoveLoops(t *testing.T) {
 		for _, client := range []net.Conn{clientA, clientB, clientC, extraA, extraC, clientD} {
 			assertDetachedEOF(t, client)
 		}
-
-		assert.Len(t, exited, clientsTotal, "OnExit count at ShutdownDetached return")
 	})
 }
 
@@ -285,10 +291,19 @@ func TestServerDetachedShutdownStopsLoopsAndConns(t *testing.T) {
 			return nil, ctx.Err()
 		}))
 
-		var exits atomic.Int32
+		exitGate := make(chan struct{})
+
+		var binds, exits atomic.Int32
 
 		server.Binder = NewFuncBinder(func(_ context.Context, rpc *RPCServer, _ context.CancelCauseFunc) {
-			rpc.Callbacks.OnExit = func(context.Context, error) { exits.Add(1) }
+			first := binds.Add(1) == 1
+			rpc.Callbacks.OnExit = func(context.Context, error) {
+				if first {
+					<-exitGate
+				}
+
+				exits.Add(1)
+			}
 		})
 
 		var (
@@ -306,7 +321,14 @@ func TestServerDetachedShutdownStopsLoopsAndConns(t *testing.T) {
 		}
 
 		synctest.Wait()
-		require.NoError(t, shutdownDetached(t, server))
+
+		stopped := runAsync(func() error { return shutdownDetached(t, server) })
+
+		synctest.Wait()
+		assert.Empty(t, stopped, "ShutdownDetached while OnExit is blocked")
+
+		close(exitGate)
+		require.NoError(t, <-stopped)
 		assert.EqualValues(t, loops, exits.Load(), "OnExit count at ShutdownDetached return")
 		require.Len(t, causes, loops)
 
@@ -752,11 +774,11 @@ func TestServerDetachedShutdownLeavesServeAlone(t *testing.T) {
 // heldCancelContext lets the test control when cancellation reaches the child.
 // AfterFunc registers during ServeDetached setup. The test waits for Accept to
 // block before changing the parent, then unblocks Accept or calls ShutdownDetached.
-// When Err runs the callback, it runs before ServeDetached's deferred stop clears it.
+// If onErr propagates cancellation, it runs before the deferred stop clears after.
 type heldCancelContext struct {
-	after    func()
-	done     chan struct{}
-	armOnErr bool
+	after func()
+	onErr func()
+	done  chan struct{}
 }
 
 func (ctx *heldCancelContext) Deadline() (time.Time, bool) { return time.Time{}, false }
@@ -764,10 +786,11 @@ func (ctx *heldCancelContext) Done() <-chan struct{}       { return ctx.done }
 func (ctx *heldCancelContext) Value(any) any               { return nil }
 
 func (ctx *heldCancelContext) Err() error {
-	if ctx.armOnErr {
-		ctx.armOnErr = false
-		close(ctx.done)
-		ctx.after()
+	if run := ctx.onErr; run != nil {
+		ctx.onErr = nil
+
+		// Let a race occur after Err observes a live parent.
+		run()
 
 		return nil
 	}
@@ -815,14 +838,36 @@ func TestServerDetachedOutsideCloseOnCancel(t *testing.T) {
 
 			synctest.Wait()
 
-			ctx.armOnErr = true
+			ctx.onErr = func() {
+				close(ctx.done)
+				ctx.after()
+			}
 
 			require.NoError(t, ln.Close())
 
 			err := <-done
 
-			assert.False(t, ctx.armOnErr, "caller cancellation ran during the ctx.Err read")
+			assert.Nil(t, ctx.onErr, "caller cancellation ran during the ctx.Err read")
 			assert.NotErrorIs(t, err, ErrServerClosed, "caller cancellation during the ctx.Err read")
+		})
+	})
+
+	t.Run("shutdown during classification", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := &heldCancelContext{done: make(chan struct{})}
+			ln := newMockListener(detachedTestAddr)
+			server := NewServer(NewFuncHandler(testHandler))
+			done := runAsync(func() error { return server.ServeDetached(ctx, ln) })
+
+			synctest.Wait()
+
+			ctx.onErr = func() {
+				close(ctx.done)
+				assert.ErrorIs(t, server.ShutdownDetached(canceledDetachedContext(t)), context.Canceled)
+			}
+
+			require.NoError(t, ln.Close())
+			assert.ErrorIs(t, <-done, net.ErrClosed, "shutdown landed after the loop had stopped")
 		})
 	})
 

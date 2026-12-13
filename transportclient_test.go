@@ -122,6 +122,9 @@ func TestTransportClient_Call(t *testing.T) {
 	req := NewRequestWithParams(int64(1), "testMethod", NewParamsArray([]string{"testParam"}))
 	expectedResp := NewResponseWithResult(int64(1), "testResult")
 
+	respBytes, marshalErr := json.Marshal(expectedResp)
+	require.NoError(t, marshalErr)
+
 	var wg sync.WaitGroup
 
 	wg.Add(1)
@@ -144,9 +147,6 @@ func TestTransportClient_Call(t *testing.T) {
 			if id != 1 {
 				t.Errorf("Server received wrong ID: got %d, want %d", id, 1)
 			}
-
-			respBytes, err := json.Marshal(expectedResp)
-			require.NoError(t, err)
 
 			return respBytes
 		})
@@ -365,6 +365,9 @@ func TestTransportClient_Call_ServerError(t *testing.T) {
 	expectedErr := NewError(int64(-32000), "Server error occurred")
 	expectedResp := NewResponseWithError(int64(1), expectedErr)
 
+	respBytes, err := json.Marshal(expectedResp)
+	require.NoError(t, err)
+
 	var wg sync.WaitGroup
 
 	wg.Add(1)
@@ -373,9 +376,6 @@ func TestTransportClient_Call_ServerError(t *testing.T) {
 		defer wg.Done()
 
 		simulateServer(t, serverReader, clientWriter, func(_ json.RawMessage) json.RawMessage {
-			respBytes, err := json.Marshal(expectedResp)
-			require.NoError(t, err)
-
 			return respBytes
 		})
 	}()
@@ -448,6 +448,9 @@ func TestTransportClient_CallBatch(t *testing.T) {
 	expectedResps.Add(NewResponseWithResult(int64(1), "result1"))
 	expectedResps.Add(NewResponseWithError(int64(2), ErrMethodNotFound))
 
+	respBytes, err := json.Marshal(expectedResps)
+	require.NoError(t, err)
+
 	var wg sync.WaitGroup
 
 	wg.Add(1)
@@ -462,9 +465,6 @@ func TestTransportClient_CallBatch(t *testing.T) {
 				return nil
 			}
 			// Just send the predefined batch response
-			respBytes, err := json.Marshal(expectedResps)
-			require.NoError(t, err)
-
 			return respBytes
 		})
 	}()
@@ -503,6 +503,9 @@ func TestTransportClient_CallBatch_SingleResponse(t *testing.T) {
 	// Simulate server incorrectly sending a single object response instead of array
 	singleResp := NewResponseWithResult(int64(1), "result1")
 
+	respBytes, err := json.Marshal(singleResp)
+	require.NoError(t, err)
+
 	var wg sync.WaitGroup
 
 	wg.Add(1)
@@ -511,9 +514,6 @@ func TestTransportClient_CallBatch_SingleResponse(t *testing.T) {
 		defer wg.Done()
 
 		simulateServer(t, serverReader, clientWriter, func(_ json.RawMessage) json.RawMessage {
-			respBytes, err := json.Marshal(singleResp)
-			require.NoError(t, err)
-
 			return respBytes
 		})
 	}()
