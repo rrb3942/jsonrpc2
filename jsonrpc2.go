@@ -10,7 +10,7 @@
 // # Features
 //
 //   - Transport agnostic, supports various underlying transports.
-//   - Stream-based connections ([net.Conn] like TCP, Unix sockets) via [Server.Serve] and [Client].
+//   - Stream-based connections ([net.Conn] like TCP, Unix sockets) via [Server.Serve], [Server.ServeDetached], and [Client].
 //   - Packet-based connections ([net.PacketConn] like UDP, Unix datagram) via [Server.ServePacket] and [Client].
 //   - HTTP(S) via [HTTPHandler] for servers and [DialTransport] for clients.
 //   - JSON: The built-in codecs use encoding/json/v2 and jsontext for typed values and parsing, and JSON handling is not pluggable.

@@ -11,7 +11,7 @@ This library facilitates communication between clients and servers using JSON-RP
 ## Features
 
 *   **Transport Agnostic**: Supports various underlying transports:
-    *   Stream-based connections (`net.Conn` like TCP, Unix sockets) via `Server.Serve` and `Client`.
+    *   Stream-based connections (`net.Conn` like TCP, Unix sockets) via `Server.Serve`, `Server.ServeDetached`, and `Client`.
     *   Packet-based connections (`net.PacketConn` like UDP, Unix datagram) via `Server.ServePacket` and `Client`.
     *   HTTP(S) via `HTTPHandler` for servers and `DialTransport` for clients.
 *   **Request Validation**: Servers require `"jsonrpc":"2.0"` and a non-empty string `method`.
@@ -77,6 +77,42 @@ func main() {
 	log.Println("Server shut down gracefully")
 }
 
+```
+
+### Adding and removing listeners
+
+To add and remove listeners while the `Server` runs, make each listener yourself and call `Server.ServeDetached` once per listener, each with its own cancelable context. Canceling that context closes only that listener and stops accepting; clients already connected stay connected, because accepted connections belong to the `Server`, not to the context. When the `Server` is retired, call `Server.ShutdownDetached` with a timeout context. It stops every `ServeDetached` loop, cancels in-flight requests (they are not drained), and waits for the connections to finish. It is permanent and does not stop `Serve`, `ListenAndServe`, or `ServePacket`. `ServeDetached` returns `jsonrpc2.ErrServerClosed` after shutdown, so treat that as a normal exit. Ending only one listener's clients is not provided: use one `Server` per group of listeners, or plain `Serve` for that listener.
+
+```go
+server := jsonrpc2.NewServer(mux)
+
+ln, err := net.Listen("tcp", ":9091")
+if err != nil {
+	log.Fatal(err)
+}
+
+lctx, removeListener := context.WithCancel(context.Background())
+done := make(chan struct{})
+
+go func() {
+	defer close(done)
+
+	if err := server.ServeDetached(lctx, ln); err != nil && !errors.Is(err, jsonrpc2.ErrServerClosed) {
+		log.Printf("Listener error: %v", err)
+	}
+}()
+
+// Later: stop accepting on this listener; connected clients stay up.
+removeListener()
+<-done
+
+// When retiring the server: cancel in-flight requests and wait for connections.
+sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+
+if err := server.ShutdownDetached(sctx); err != nil {
+	log.Printf("Shutdown error: %v", err)
+}
 ```
 
 ### Client (TCP Example)
