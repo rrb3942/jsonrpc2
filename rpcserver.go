@@ -2,6 +2,7 @@ package jsonrpc2
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -271,6 +272,10 @@ func (rp *RPCServer) exit(ctx context.Context, err error) error {
 // either deadline method. If the read deadline setter fails, as on an [os.File]
 // without poller support ([os.ErrNoDeadline]), the Read continues until the peer
 // sends data or closes.
+// Once Run observes that ctx is canceled, it discards what it reads without
+// dispatching, replying, or calling [Callbacks.OnDecodingError], even when a Read
+// completed before the interrupt took effect; a message read just before a
+// concurrent cancel may still be dispatched.
 // WaitOnClose decides when shutdown cancels handlers. Run calls [Callbacks.OnExit]
 // after cleanup.
 func (rp *RPCServer) Run(ctx context.Context) error {
@@ -357,6 +362,12 @@ func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) 
 
 	for sctx.Err() == nil {
 		msg, err := next()
+
+		// A Read can complete before the interrupt takes effect.
+		if ctxErr := sctx.Err(); ctxErr != nil {
+			return cmp.Or(err, ctxErr)
+		}
+
 		if err == nil {
 			handle(msg)
 			continue

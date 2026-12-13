@@ -51,6 +51,69 @@ func (s *shutdownDeadlineStream) SetWriteDeadline(deadline time.Time) error {
 	return nil
 }
 
+func TestRPCServer_Run_ReadAfterCancel_Stream(t *testing.T) {
+	for _, tt := range []struct {
+		want           error
+		name           string
+		maxMessageSize int64
+		noRoutines     bool
+	}{
+		{name: "inline", noRoutines: true},
+		{name: "goroutine"},
+		{name: "oversized", maxMessageSize: int64(len(reqPingBody) - 1), want: ErrJSONTooLarge},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				frame := strings.NewReader(reqPingBody + "\n")
+				input := streamReadFunc(func(p []byte) (int, error) {
+					<-release
+					return frame.Read(p)
+				})
+
+				var (
+					output bytes.Buffer
+					calls  atomic.Int32
+				)
+
+				stream := serverTestStream{input, &output}
+				server := NewStreamServer(stream, countingPingHandler(&calls))
+				server.NoRoutines = tt.noRoutines
+				server.MaxMessageSize = tt.maxMessageSize
+
+				decodeCallbacks := 0
+				server.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) {
+					decodeCallbacks++
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				done := make(chan error, 1)
+				go func() { done <- server.Run(ctx) }()
+
+				synctest.Wait() // Run is blocked in Read.
+				require.Empty(t, done, "Run returned before cancellation")
+				cancel()
+				close(release)
+
+				synctest.Wait()
+				require.Len(t, done, 1, "Run did not return after Read")
+				err := <-done
+				assert.ErrorIs(t, err, context.Canceled)
+
+				if tt.want != nil {
+					assert.ErrorIs(t, err, tt.want)
+				}
+
+				assert.Zero(t, calls.Load(), "handler calls after cancellation")
+				assert.Zero(t, output.Len(), "bytes written after cancellation")
+				assert.Zero(t, decodeCallbacks, "OnDecodingError calls after cancellation")
+			})
+		})
+	}
+}
+
 func TestRPCServer_RunWaitsForInterrupt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stream := &shutdownDeadlineStream{

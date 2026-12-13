@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -281,6 +282,61 @@ func (m *mockPacketConn) ReceiveData(timeout time.Duration) ([]byte, error) {
 
 // Ensure mockPacketConn implements net.PacketConn.
 var _ net.PacketConn = (*mockPacketConn)(nil)
+
+func TestRPCServer_Run_ReadAfterCancel_Packet(t *testing.T) {
+	for _, tt := range []struct {
+		want           error
+		name           string
+		maxMessageSize int64
+	}{
+		{name: "request"},
+		{name: "oversized", maxMessageSize: int64(len(reqPingBody) - 1), want: ErrJSONTooLarge},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := newMockPacketConn()
+				conn.readDeadlineErr = os.ErrNoDeadline
+				packet := &recordingPacketConn{PacketConn: conn}
+
+				var calls atomic.Int32
+
+				server := NewPacketServer(packet, countingPingHandler(&calls))
+				server.MaxMessageSize = tt.maxMessageSize
+
+				decodeCallbacks := 0
+				server.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) {
+					decodeCallbacks++
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				done := make(chan error, 1)
+				go func() { done <- server.Run(ctx) }()
+
+				synctest.Wait() // Run is blocked in ReadFrom.
+				require.Empty(t, done, "Run returned before cancellation")
+				cancel()
+				synctest.Wait() // The interrupt tries SetReadDeadline before the datagram arrives.
+				conn.SendData([]byte(reqPingBody))
+
+				synctest.Wait()
+				require.Len(t, done, 1, "Run did not return after ReadFrom")
+				err := <-done
+				assert.ErrorIs(t, err, context.Canceled)
+
+				if tt.want != nil {
+					assert.ErrorIs(t, err, tt.want)
+				}
+
+				assert.Equal(t, conn.remoteAddr, packet.from, "ReadFrom sender")
+				assert.Zero(t, calls.Load(), "handler calls after cancellation")
+				assert.Zero(t, packet.writes, "WriteTo calls after cancellation")
+				assert.Zero(t, decodeCallbacks, "OnDecodingError calls after cancellation")
+			})
+		})
+	}
+}
 
 type finitePacketConn struct {
 	*mockPacketConn
