@@ -145,7 +145,8 @@ func TestTransportClient_Call(t *testing.T) {
 				t.Errorf("Server received wrong ID: got %d, want %d", id, 1)
 			}
 
-			respBytes, _ := json.Marshal(expectedResp)
+			respBytes, err := json.Marshal(expectedResp)
+			require.NoError(t, err)
 
 			return respBytes
 		})
@@ -372,7 +373,9 @@ func TestTransportClient_Call_ServerError(t *testing.T) {
 		defer wg.Done()
 
 		simulateServer(t, serverReader, clientWriter, func(_ json.RawMessage) json.RawMessage {
-			respBytes, _ := json.Marshal(expectedResp)
+			respBytes, err := json.Marshal(expectedResp)
+			require.NoError(t, err)
+
 			return respBytes
 		})
 	}()
@@ -459,7 +462,8 @@ func TestTransportClient_CallBatch(t *testing.T) {
 				return nil
 			}
 			// Just send the predefined batch response
-			respBytes, _ := json.Marshal(expectedResps)
+			respBytes, err := json.Marshal(expectedResps)
+			require.NoError(t, err)
 
 			return respBytes
 		})
@@ -507,7 +511,9 @@ func TestTransportClient_CallBatch_SingleResponse(t *testing.T) {
 		defer wg.Done()
 
 		simulateServer(t, serverReader, clientWriter, func(_ json.RawMessage) json.RawMessage {
-			respBytes, _ := json.Marshal(singleResp)
+			respBytes, err := json.Marshal(singleResp)
+			require.NoError(t, err)
+
 			return respBytes
 		})
 	}()

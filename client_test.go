@@ -192,8 +192,10 @@ func TestMakeParamsFromAny(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				// Compare raw messages for equality
-				expectedRaw, _ := json.Marshal(tc.expected.value)
-				actualRaw, _ := json.Marshal(params.value)
+				expectedRaw, err := json.Marshal(tc.expected.value)
+				require.NoError(t, err)
+				actualRaw, err := json.Marshal(params.value)
+				require.NoError(t, err)
 				assert.JSONEq(t, string(expectedRaw), string(actualRaw))
 			}
 		})

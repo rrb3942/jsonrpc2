@@ -307,8 +307,8 @@ func (s *Server) serveHTTP(ctx context.Context, ln net.Listener, listenURI, path
 }
 
 const (
-	acceptRetryMin = 5 * time.Millisecond
-	acceptRetryMax = time.Second
+	acceptRetryFloor   = 5 * time.Millisecond
+	acceptRetryCeiling = time.Second
 )
 
 // Serve accepts incoming connections from the provided [net.Listener] and serves
@@ -350,10 +350,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Temporary() { //nolint:errorlint,staticcheck // SA1019: same retry classification as net/http.Server.Serve
 				if tempDelay == 0 {
-					tempDelay = acceptRetryMin
+					tempDelay = acceptRetryFloor
 				} else {
 					tempDelay *= 2
-					tempDelay = min(tempDelay, acceptRetryMax)
+					tempDelay = min(tempDelay, acceptRetryCeiling)
 				}
 
 				if s.OnAcceptError != nil {
