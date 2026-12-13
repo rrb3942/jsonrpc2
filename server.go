@@ -426,9 +426,8 @@ func (s *Server) ServeDetached(ctx context.Context, ln net.Listener) error {
 	err := s.acceptLoop(lctx, ln, func(conn net.Conn) {
 		cctx, connStop := context.WithCancelCause(context.WithValue(base, CtxNetConn, conn))
 
+		// cctx's parent never cancels, so a refused cctx holds nothing to release.
 		if !s.track(&connStop) {
-			connStop(ErrServerClosed)
-
 			_ = conn.Close()
 
 			return

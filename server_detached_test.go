@@ -201,12 +201,10 @@ func TestServerDetachedConnEndsOnItsOwn(t *testing.T) {
 		firstBinding.stop(context.Canceled)
 		assertDetachedEOF(t, first)
 		<-firstBinding.exited
-		synctest.Wait()
 
 		pingConn(t, second)
 		require.NoError(t, third.Close())
 		<-thirdBinding.exited
-		synctest.Wait()
 
 		require.NoError(t, second.Close())
 		<-secondBinding.exited
@@ -267,13 +265,7 @@ func TestServerDetachedAddRemoveLoops(t *testing.T) {
 			assertDetachedEOF(t, client)
 		}
 
-		require.Len(t, exited, clientsTotal)
-
-		for range clientsTotal {
-			<-exited
-		}
-
-		synctest.Wait()
+		assert.Len(t, exited, clientsTotal, "OnExit count at ShutdownDetached return")
 	})
 }
 
@@ -606,25 +598,20 @@ func TestServerDetachedConcurrentStartsAndShutdowns(t *testing.T) {
 
 		for i := range loops {
 			ln := &closeCountingListener{Listener: newMockListener(detachedTestAddr)}
-			done := make(chan error, 1)
-			listeners[i], serveResults[i] = ln, done
-
-			go func() {
+			listeners[i] = ln
+			serveResults[i] = runAsync(func() error {
 				<-start
 
-				done <- server.ServeDetached(t.Context(), ln)
-			}()
+				return server.ServeDetached(t.Context(), ln)
+			})
 		}
 
 		for i := range shutdowns {
-			done := make(chan error, 1)
-			shutdownResults[i] = done
-
-			go func() {
+			shutdownResults[i] = runAsync(func() error {
 				<-start
 
-				done <- shutdownDetached(t, server)
-			}()
+				return shutdownDetached(t, server)
+			})
 		}
 
 		synctest.Wait()
@@ -739,9 +726,7 @@ func TestServerDetachedShutdownLeavesServeAlone(t *testing.T) {
 
 		server := NewServer(NewFuncHandler(testHandler))
 		first := newMockListener(detachedTestAddr)
-		firstDone := make(chan error, 1)
-
-		go func() { firstDone <- server.Serve(ctx, first) }()
+		firstDone := runAsync(func() error { return server.Serve(ctx, first) })
 
 		client := injectPipe(t, first)
 		pingConn(t, client)
@@ -751,9 +736,7 @@ func TestServerDetachedShutdownLeavesServeAlone(t *testing.T) {
 		assert.Empty(t, firstDone, "Serve after detached shutdown")
 
 		second := newMockListener(detachedTestAddr)
-		secondDone := make(chan error, 1)
-
-		go func() { secondDone <- server.Serve(ctx, second) }()
+		secondDone := runAsync(func() error { return server.Serve(ctx, second) })
 
 		pingConn(t, injectPipe(t, second))
 		cancel()
@@ -924,10 +907,7 @@ func TestServerDetachedShrinkThenGrow(t *testing.T) {
 
 		assertDetachedEOF(t, clientA)
 		assertDetachedEOF(t, clientB)
-		require.Len(t, exited, 2)
-		<-exited
-		<-exited
-		synctest.Wait()
+		assert.Len(t, exited, 2, "OnExit count at ShutdownDetached return")
 		assert.ErrorIs(t, <-doneB, ErrServerClosed, "ServeDetached B after shutdown")
 	})
 }
