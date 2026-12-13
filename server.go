@@ -333,20 +333,29 @@ const (
 // It is safe to call Serve multiple times concurrently with different listeners.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
-	defer wg.Wait() // Wait for all connection goroutines to finish before returning.
+	defer wg.Wait()
 
-	// Create a cancellable context derived from the input context for managing the server loop.
 	sctx, stop := context.WithCancel(ctx)
-	defer stop() // Ensure stop is called when Serve exits.
+	defer stop()
 
-	// Register a function to close the listener when the context is cancelled.
-	context.AfterFunc(sctx, func() { _ = ln.Close() }) // Error ignored on close.
+	context.AfterFunc(sctx, func() { _ = ln.Close() })
 
-	// Use the temporary Accept error backoff from net/http.Server.Serve.
+	err := s.acceptLoop(sctx, ln, func(conn net.Conn) {
+		wg.Go(func() {
+			cctx, connStop := context.WithCancelCause(context.WithValue(sctx, CtxNetConn, conn))
+			s.serveConn(cctx, connStop, conn)
+		})
+	})
+
+	return errors.Join(err, sctx.Err())
+}
+
+// acceptLoop shares the retry policy while leaving connection ownership to the caller.
+func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, serve func(net.Conn)) error {
 	var tempDelay time.Duration
 
 	for {
-		newConn, err := ln.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Temporary() { //nolint:errorlint,staticcheck // SA1019: same retry classification as net/http.Server.Serve
 				if tempDelay == 0 {
@@ -362,44 +371,35 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 				select {
 				case <-time.After(tempDelay):
-				case <-sctx.Done():
-					return errors.Join(err, sctx.Err())
+				case <-ctx.Done():
+					return err
 				}
 
 				continue
 			}
 
-			return errors.Join(err, sctx.Err())
+			return err
 		}
 
 		tempDelay = 0
 
-		// Increment WaitGroup counter for the new connection goroutine.
-		wg.Add(1)
-
-		// Launch a goroutine to handle the new connection.
-		go func(connCtx context.Context, server *Server, conn net.Conn) {
-			defer wg.Done() // Decrement counter when goroutine finishes.
-
-			rpcServer := NewStreamServer(conn, server.handler)
-			rpcServer.MaxMessageSize = server.MaxMessageSize
-			rpcServer.IdleTimeout = server.IdleTimeout
-
-			// Create a context specific to this connection, adding the net.Conn.
-			// Use WithCancelCause for potential finer-grained shutdown reasons.
-			cctx, connStop := context.WithCancelCause(context.WithValue(connCtx, CtxNetConn, conn))
-			defer connStop(nil) // Ensure connection context is cancelled on exit.
-
-			// Call the Binder if configured.
-			if server.Binder != nil {
-				server.Binder.Bind(cctx, rpcServer, connStop)
-			}
-
-			// Run the RPC server for this connection. This blocks until the connection
-			// is closed or the context (cctx) is cancelled.
-			_ = rpcServer.Run(cctx)
-		}(sctx, s, newConn) // Pass the loop context (sctx) to the goroutine.
+		serve(conn)
 	}
+}
+
+// serveConn lets callers choose the connection context while sharing RPC setup.
+func (s *Server) serveConn(ctx context.Context, stop context.CancelCauseFunc, conn net.Conn) {
+	defer stop(nil)
+
+	rpcServer := NewStreamServer(conn, s.handler)
+	rpcServer.MaxMessageSize = s.MaxMessageSize
+	rpcServer.IdleTimeout = s.IdleTimeout
+
+	if s.Binder != nil {
+		s.Binder.Bind(ctx, rpcServer, stop)
+	}
+
+	_ = rpcServer.Run(ctx)
 }
 
 // ServePacket reads packets from the provided [net.PacketConn] and processes them
