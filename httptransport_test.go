@@ -6,10 +6,13 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +136,135 @@ func TestHTTPTransportCloseAndNilRequest(t *testing.T) {
 	_, err = client.Call(t.Context(), nil)
 	assert.ErrorIs(t, err, io.EOF)
 	assert.ErrorIs(t, client.Notify(t.Context(), nil), io.EOF)
+}
+
+func TestHTTPTransportConnectionOwnership(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			closedConn := make(chan string, 1)
+			wantProto := "HTTP/1.1"
+
+			if scheme == "https" {
+				t.Setenv("GODEBUG", os.Getenv("GODEBUG")+",http2client=1,http2server=1")
+
+				wantProto = "HTTP/2.0"
+			}
+
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, wantProto, r.Proto)
+				w.Header().Set("Content-Type", "application/json")
+				assert.NoError(t, json.NewEncoder(w).Encode(NewResponseWithResult(int64(1), r.RemoteAddr)))
+			}))
+			defer server.Close()
+
+			server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					select {
+					case closedConn <- conn.RemoteAddr().String():
+					default: // Cleanup can close additional connections.
+					}
+				}
+			}
+			if scheme == "https" {
+				server.EnableHTTP2 = true
+				server.StartTLS()
+
+				previous := http.DefaultTransport
+
+				http.DefaultTransport = server.Client().Transport
+				defer func() { http.DefaultTransport = previous }()
+			} else {
+				server.Start()
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+			defer cancel()
+
+			pool, err := NewClientPoolWithDialer(ctx, ClientPoolConfig{URI: server.URL, MaxSize: 1}, DialTransport)
+			require.NoError(t, err)
+
+			defer pool.Close()
+
+			probe, err := DialTransport(ctx, server.URL)
+			require.NoError(t, err)
+
+			defer probe.Close()
+
+			call := func(callRPC func(context.Context, *Request) (*Response, error), name string) string {
+				t.Helper()
+
+				reply, err := callRPC(ctx, NewRequest(int64(1), "ping"))
+				require.NoError(t, err, "%s.Call(ping)", name)
+
+				var conn string
+
+				require.NoError(t, reply.Result.Unmarshal(&conn), "%s.Call(ping) connection identity", name)
+
+				return conn
+			}
+
+			defaultClient := &TransportClient{http: &httpTransport{client: http.DefaultClient, url: server.URL}}
+			defaultConn := call(defaultClient.Call, "default client")
+			poolConn := call(pool.Call, "pool")
+			probeConn := call(probe.Call, "probe")
+
+			assert.NotEqual(t, defaultConn, poolConn, "pool.Call(ping) must use a separate connection from the default client")
+			assert.NotEqual(t, defaultConn, probeConn, "probe.Call(ping) must use a separate connection from the default client")
+			assert.NotEqual(t, poolConn, probeConn, "probe.Call(ping) must use a separate connection")
+			assert.Equal(t, probeConn, call(probe.Call, "probe"), "probe.Call(ping) must reuse its connection")
+			require.NoError(t, probe.Close(), "probe.Close()")
+
+			select {
+			case conn := <-closedConn:
+				assert.Equal(t, probeConn, conn, "probe.Close() must close its idle connection")
+			case <-ctx.Done():
+				t.Fatal("probe.Close() did not close its idle connection")
+			}
+
+			assert.Equal(t, poolConn, call(pool.Call, "pool"), "pool.Call(ping) must reuse its connection after probe.Close()")
+			assert.Equal(t, defaultConn, call(defaultClient.Call, "default client"), "the default client must reuse its connection after probe.Close()")
+		})
+	}
+}
+
+type customHTTPRoundTripper struct {
+	requests   int
+	idleCloses int
+}
+
+func (rt *customHTTPRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.requests++
+	_ = req.Body.Close()
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(pingReply)),
+	}, nil
+}
+
+func (rt *customHTTPRoundTripper) CloseIdleConnections() { rt.idleCloses++ }
+
+func TestHTTPTransportCustomDefaultOwnership(t *testing.T) {
+	previous := http.DefaultTransport
+	defer func() { http.DefaultTransport = previous }()
+
+	original := new(customHTTPRoundTripper)
+	replacement := new(customHTTPRoundTripper)
+	http.DefaultTransport = original
+	client, err := DialTransport(t.Context(), "http://example.invalid/rpc")
+	require.NoError(t, err)
+
+	defer client.Close()
+
+	http.DefaultTransport = replacement
+	_, err = client.Call(t.Context(), NewRequest(int64(1), "ping"))
+	require.NoError(t, err, "client.Call(ping)")
+	assert.Equal(t, 1, original.requests, "client.Call(ping) must use the default from dial time")
+	assert.Zero(t, replacement.requests, "client.Call(ping) must leave the replacement alone")
+	require.NoError(t, client.Close(), "client.Close()")
+	assert.Zero(t, original.idleCloses, "client.Close() must leave idle connections of the original custom transport alone")
+	assert.Zero(t, replacement.idleCloses, "client.Close() must leave idle connections of the replacement alone")
 }
 
 var errMarshalHTTPParam = errors.New("unsupported HTTP param")

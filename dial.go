@@ -33,6 +33,8 @@ import (
 //
 // DialTransport creates a client for the destination URI. Network transports dial
 // immediately; HTTP connects on the first request. HTTP response bodies are read without a size limit, as with the net/http client.
+// Each HTTP(S) client owns the connection pool of a clone of [http.DefaultTransport]
+// when it is an [*http.Transport]. A custom [http.RoundTripper] is used as-is.
 //
 // Datagram replies can be up to [DefaultPacketBufferSize] bytes. An oversized reply
 // returns [ErrJSONTooLarge] on this and later calls. Replies arrive without matching IDs
@@ -75,7 +77,12 @@ func dialHTTP(ctx context.Context, uri string) (*TransportClient, error) {
 		return nil, err
 	}
 
-	return &TransportClient{http: &httpTransport{client: new(http.Client), url: uri}}, nil
+	transport := http.DefaultTransport
+	if t, ok := transport.(*http.Transport); ok {
+		transport = t.Clone()
+	}
+
+	return &TransportClient{http: &httpTransport{client: &http.Client{Transport: transport}, url: uri}}, nil
 }
 
 func dialTLS(ctx context.Context, network, addr string) (*TransportClient, error) {

@@ -358,6 +358,10 @@ func TestDialTransport(t *testing.T) {
 		_, err := DialTransport(cctx, "tcp:"+addr)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, context.Canceled)
+
+		client, err := DialTransport(cctx, "http://"+addr+"/rpc")
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, client)
 	})
 
 	// --- Context Deadline Exceeded ---

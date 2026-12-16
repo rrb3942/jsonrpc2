@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"sync"
 	"time"
 )
@@ -70,7 +71,8 @@ func (s *datagramStream) Read(dst []byte) (int, error) {
 	return n, nil
 }
 
-// Close releases the underlying connection or idle HTTP connections.
+// Close releases the underlying stream or the idle HTTP connections owned by the client.
+// Custom HTTP round trippers manage their own connections.
 func (c *TransportClient) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -81,7 +83,10 @@ func (c *TransportClient) Close() error {
 
 	c.closed = true
 	if c.http != nil {
-		c.http.client.CloseIdleConnections()
+		if transport, ok := c.http.client.Transport.(*http.Transport); ok {
+			transport.CloseIdleConnections()
+		}
+
 		return nil
 	}
 
