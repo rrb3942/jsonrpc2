@@ -60,7 +60,7 @@ func TestRPCServer_handleSpan_InvalidMembers(t *testing.T) {
 				assert.False(t, called, "handler called before OnDecodingError")
 			}
 
-			msg, err := scan([]byte(tt.raw), nil)
+			msg, err := scan([]byte(tt.raw), nil, 0)
 			require.NoError(t, err)
 			require.Len(t, msg.spans, 1)
 			response, ok := server.handleSpan(t.Context(), msg.raw, &msg.spans[0], false).(*Response)
@@ -110,7 +110,7 @@ func TestRPCServer_handleSpan_ValidMembers(t *testing.T) {
 				t.Errorf("handleSpan(%s) decoding error: %v", tt.raw, err)
 			}
 
-			msg, err := scan([]byte(tt.raw), nil)
+			msg, err := scan([]byte(tt.raw), nil, 0)
 			require.NoError(t, err)
 			require.Len(t, msg.spans, 1)
 			response, ok := server.handleSpan(t.Context(), msg.raw, &msg.spans[0], false).(*Response)

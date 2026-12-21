@@ -9,15 +9,16 @@ import (
 )
 
 type streamScanner struct {
-	limit   *io.LimitedReader
-	readErr error
-	decoder jsontext.Decoder
-	kept    bytes.Buffer
-	maxSize int64
+	limit    *io.LimitedReader
+	readErr  error
+	decoder  jsontext.Decoder
+	kept     bytes.Buffer
+	maxSize  int64
+	maxBatch int
 }
 
-func newStreamScanner(r io.Reader, maxSize int64) *streamScanner {
-	scanner := &streamScanner{maxSize: maxSize}
+func newStreamScanner(r io.Reader, maxSize int64, maxBatch int) *streamScanner {
+	scanner := &streamScanner{maxSize: maxSize, maxBatch: maxBatch}
 
 	var input io.Reader = streamReadFunc(func(buf []byte) (int, error) {
 		n, err := r.Read(buf)
@@ -49,7 +50,7 @@ func (s *streamScanner) next() (message, error) {
 		}
 	}
 
-	spans, batch, err := walk(&s.decoder, origin)
+	msg, err := walk(&s.decoder, origin, s.maxBatch)
 	if err != nil {
 		// jsontext can wrap a reader failure in a syntax error inside a value.
 		if s.readErr != nil {
@@ -68,7 +69,7 @@ func (s *streamScanner) next() (message, error) {
 		return message{}, ErrJSONTooLarge
 	}
 
-	raw := bytes.Clone(s.kept.Next(int(size)))
+	msg.raw = bytes.Clone(s.kept.Next(int(size)))
 
-	return message{raw: raw, spans: spans, batch: batch}, nil
+	return msg, nil
 }

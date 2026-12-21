@@ -43,7 +43,9 @@ const (
 //     request-handling goroutines return. If false (default), it cancels them immediately
 //     and then waits. Cancelling the parent context passed to Run still propagates to
 //     handlers immediately.
-//   - MaxBatch: A positive limit rejects any larger batch in its entirety.
+//   - MaxBatch: A positive limit rejects any larger batch in its entirety and is enforced
+//     while scanning, so elements past it are not recorded. With no limit, per-batch
+//     memory and work grow with the element count.
 //   - RejectNotifications: If true, valid notifications receive an Invalid Request error.
 //
 // # Context Values
@@ -153,16 +155,14 @@ func (rp *RPCServer) sendResponse(ctx, transportCtx context.Context, resp any, f
 }
 
 func (rp *RPCServer) runBatch(ctx, transportCtx context.Context, msg message) {
+	if msg.overLimit {
+		rp.sendResponse(ctx, transportCtx, NewResponseError(ErrInvalidRequest.WithData(batchLimitErrorData)), msg.from)
+		return
+	}
+
 	count := len(msg.spans)
-
-	overLimit := rp.MaxBatch > 0 && count > rp.MaxBatch
-	if count == 0 || overLimit {
-		rpcErr := ErrInvalidRequest
-		if overLimit {
-			rpcErr = rpcErr.WithData(batchLimitErrorData)
-		}
-
-		rp.sendResponse(ctx, transportCtx, NewResponseError(rpcErr), msg.from)
+	if count == 0 {
+		rp.sendResponse(ctx, transportCtx, NewResponseError(ErrInvalidRequest), msg.from)
 
 		return
 	}

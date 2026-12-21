@@ -25,7 +25,7 @@ func BenchmarkHandleRequest(b *testing.B) {
 
 			raw := json.RawMessage(tt.request)
 			handle := func() any {
-				msg, err := scan(raw, nil)
+				msg, err := scan(raw, nil, 0)
 				if err != nil {
 					b.Fatal(err)
 				}

@@ -6,7 +6,9 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +16,99 @@ import (
 )
 
 const scanTestRequest = `{"jsonrpc":"2.0","method":"echo","params":[1],"id":"first"}`
+
+func repeatBatch(element string, count int) []byte {
+	return []byte("[" + strings.Repeat(element+",", count-1) + element + "]")
+}
+
+func TestScanMaxBatch(t *testing.T) {
+	const limit = 10
+
+	t.Run("above limit", func(t *testing.T) {
+		msg, err := scan(repeatBatch("0", 100_000), nil, limit)
+		require.NoError(t, err, "scan with %d-element limit", limit)
+		assert.True(t, msg.batch, "scan result is a batch")
+		assert.True(t, msg.overLimit, "scan result exceeds the limit")
+		assert.Equal(t, limit, len(msg.spans), "spans for 100,000 elements")
+		assert.LessOrEqual(t, cap(msg.spans), 2*limit, "span capacity for 100,000 elements")
+	})
+
+	t.Run("at limit", func(t *testing.T) {
+		msg, err := scan(repeatBatch("0", limit), nil, limit)
+		require.NoError(t, err, "scan with %d elements at the limit", limit)
+		assert.True(t, msg.batch, "scan result is a batch")
+		assert.False(t, msg.overLimit, "scan result is within the limit")
+		assert.Len(t, msg.spans, limit, "spans at the limit")
+	})
+
+	t.Run("allocations", func(t *testing.T) {
+		const (
+			runs       = 10
+			smallCount = 1_000
+			largeCount = 20_000
+		)
+
+		allocations := func(t *testing.T, raw []byte) float64 {
+			t.Helper()
+
+			return testing.AllocsPerRun(runs, func() {
+				_, err := scan(raw, nil, limit)
+				if err != nil {
+					t.Fatalf("scan of %d bytes with %d-element limit: %v", len(raw), limit, err)
+				}
+			})
+		}
+
+		for _, tc := range []struct{ name, element string }{
+			{name: "numbers", element: "0"},
+			{name: "escaped keys", element: `{"\u0061":0}`},
+			{name: "escaped key above bound", element: `{"\n` + strings.Repeat("a", 50) + `":0}`},
+			{name: "escaped key at bound", element: `{"\n` + strings.Repeat("a", 40) + `":0}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				small := allocations(t, repeatBatch(tc.element, smallCount))
+				large := allocations(t, repeatBatch(tc.element, largeCount))
+				t.Logf("scan allocations per run for %d and %d elements: %g and %g", smallCount, largeCount, small, large)
+
+				// The race detector randomly drops sync.Pool entries, adding allocation noise.
+				assert.LessOrEqual(t, large, small+3, "allocations for %d vs. %d %q elements", smallCount, largeCount, tc.element)
+			})
+		}
+	})
+}
+
+func TestStreamScannerMaxBatch(t *testing.T) {
+	const limit = 10
+
+	msg, err := newStreamScanner(bytes.NewReader(repeatBatch("0", 100_000)), 0, limit).next()
+	require.NoError(t, err, "stream scan with %d-element limit", limit)
+	assert.True(t, msg.batch, "stream scan result is a batch")
+	assert.True(t, msg.overLimit, "stream scan result exceeds the limit")
+	assert.Equal(t, limit, len(msg.spans), "spans for 100,000 streamed elements")
+	assert.LessOrEqual(t, cap(msg.spans), 2*limit, "span capacity for 100,000 streamed elements")
+}
+
+func TestStreamScannerMaxBatchPreservesErrors(t *testing.T) {
+	for _, tc := range []struct {
+		input   string
+		maxSize int64
+	}{
+		{input: `[0,{1:2}]`},
+		{input: `[0,{"a":1,}]`},
+		{input: `[0,{{ `},
+		{input: `[0,{{"a":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}]`, maxSize: 30},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			_, unlimitedErr := newStreamScanner(strings.NewReader(tc.input), tc.maxSize, 0).next()
+			require.Error(t, unlimitedErr, "stream scan without batch limit")
+
+			_, limitedErr := newStreamScanner(strings.NewReader(tc.input), tc.maxSize, 1).next()
+			assert.EqualError(t, limitedErr, unlimitedErr.Error(), "stream scan with batch limit 1")
+			assert.Equal(t, errors.Is(unlimitedErr, ErrJSONTooLarge), errors.Is(limitedErr, ErrJSONTooLarge), "size error classification")
+			assert.Equal(t, errors.Is(unlimitedErr, io.ErrUnexpectedEOF), errors.Is(limitedErr, io.ErrUnexpectedEOF), "unexpected EOF classification")
+		})
+	}
+}
 
 func FuzzScanDifferential(f *testing.F) {
 	for _, seed := range []string{
@@ -29,7 +124,7 @@ func FuzzScanDifferential(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		before := bytes.Clone(raw)
-		msg, err := scan(raw, nil)
+		msg, err := scan(raw, nil, 0)
 		require.Equal(t, before, raw, "scan mutated %q", before)
 
 		opts := jsontext.AllowDuplicateNames(true)
@@ -78,6 +173,38 @@ func FuzzScanDifferential(f *testing.F) {
 	})
 }
 
+func FuzzStreamScannerMaxBatchDifferential(f *testing.F) {
+	for _, seed := range []string{
+		`[0,{1:2}]`, `[0,{"a":1,}]`, `[0,{{ `, `[0,{{"a":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}]`,
+		`[]`, `[0,1,2,3]`, mixedPingBatch + reqPingBody, `[{"\u0061":0}][1,2]`, scanTestRequest + `[0,{1:2}]`,
+	} {
+		f.Add([]byte(seed))
+	}
+
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		for limit := 1; limit <= 3; limit++ {
+			unlimited := newStreamScanner(bytes.NewReader(raw), 0, 0)
+			limited := newStreamScanner(bytes.NewReader(raw), 0, limit)
+
+			for frame := range 2 {
+				want, wantErr := unlimited.next()
+				got, err := limited.next()
+
+				if wantErr != nil {
+					require.EqualError(t, err, wantErr.Error(), "frame %d with batch limit %d", frame, limit)
+					break
+				}
+
+				require.NoError(t, err, "frame %d with batch limit %d", frame, limit)
+				assert.Equal(t, want.raw, got.raw, "frame %d raw bytes with batch limit %d", frame, limit)
+				assert.Equal(t, want.batch, got.batch, "frame %d batch flag with batch limit %d", frame, limit)
+				assert.Equal(t, want.spans[:min(len(want.spans), limit)], got.spans, "frame %d spans with batch limit %d", frame, limit)
+				assert.Equal(t, want.batch && len(want.spans) > limit, got.overLimit, "frame %d over-limit flag with batch limit %d", frame, limit)
+			}
+		}
+	})
+}
+
 func FuzzScanNoPanic(f *testing.F) {
 	for _, seed := range []string{
 		"", `{`, `[{]}`, `[null,{},` + scanTestRequest + `]`, scanTestRequest,
@@ -87,7 +214,7 @@ func FuzzScanNoPanic(f *testing.F) {
 	}
 
 	f.Fuzz(func(_ *testing.T, raw []byte) {
-		msg, err := scan(raw, nil)
+		msg, err := scan(raw, nil, 0)
 		if err != nil {
 			return
 		}
@@ -127,13 +254,14 @@ func TestScanValidationOrder(t *testing.T) {
 		{name: "number id", raw: `{"jsonrpc":"2.0","method":"a","id":-1.3e+12}`, method: "a", id: NewID(json.Number("-1.3e+12"))},
 		{name: "string id", raw: `{"jsonrpc":"2.0","method":"a","id":"\u0031"}`, method: "a", id: NewID("1")},
 		{name: "escaped exact names and literals", raw: `{"jsonrp\u0063":"2.\u0030","m\u0065thod":"\ud83d\ude00"}`, method: "😀"},
+		{name: "fully escaped longest field name", raw: `{"\u006a\u0073\u006f\u006e\u0072\u0070\u0063":"2.0","method":"a"}`, method: "a"},
 		{name: "folded name ignored", raw: `{"jsonrpc":"2.0","method":"a","METHOD":"b"}`, method: "a"},
 		{name: "duplicate unknown and nested names", raw: `{"jsonrpc":"2.0","method":"a","x":0,"x":1,"params":{"x":0,"x":1}}`, method: "a"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			msg, err := scan([]byte(tt.raw), nil)
+			msg, err := scan([]byte(tt.raw), nil, 0)
 			require.NoError(t, err, "scan(%s)", tt.raw)
 			require.Len(t, msg.spans, 1, "scan(%s)", tt.raw)
 
@@ -167,7 +295,7 @@ func TestScanOwnership(t *testing.T) {
 	for _, input := range []string{scanTestRequest, "[\n\t" + scanTestRequest + ", " + scanTestRequest + "]\r\n"} {
 		raw := []byte(input)
 		from := new(net.UDPAddr)
-		msg, err := scan(raw, from)
+		msg, err := scan(raw, from, 0)
 		require.NoError(t, err, "scan(%s)", input)
 		require.NotEmpty(t, msg.spans, "scan(%s)", input)
 		assert.Same(t, from, msg.from, "scan(%s)", input)

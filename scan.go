@@ -10,6 +10,11 @@ import (
 
 const jsonWhitespace = " \t\r\n"
 
+// Each byte of the longest envelope field name can occupy at most one \uXXXX escape.
+const maxQuotedFieldName = len(`""`) + len(`\u0000`)*max(
+	len(wireVersionMember), len(wireMethodMember), len(wireParamsMember), len(wireIDMember),
+)
+
 const (
 	fieldVersion = 1 << iota
 	fieldMethod
@@ -34,10 +39,11 @@ type span struct {
 }
 
 type message struct {
-	from  net.Addr
-	raw   json.RawMessage
-	spans []span
-	batch bool
+	from      net.Addr
+	raw       json.RawMessage
+	spans     []span
+	batch     bool
+	overLimit bool
 }
 
 type jsonScanner struct {
@@ -52,13 +58,16 @@ func (s *jsonScanner) reset(raw []byte) {
 	s.decoder.Reset(&s.reader, wireJSONOptions)
 }
 
-func scan(raw []byte, from net.Addr) (message, error) {
-	msg := message{from: from, raw: raw}
+func scan(raw []byte, from net.Addr, maxBatch int) (message, error) {
+	var msg message
 
 	err := withJSONScanner(raw, func(dec *jsontext.Decoder) error {
-		spans, batch, err := walk(dec, 0)
+		var err error
+
+		msg, err = walk(dec, 0, maxBatch)
 		if err == nil {
-			msg.raw, msg.spans, msg.batch = raw[:dec.InputOffset()], spans, batch
+			msg.raw = raw[:dec.InputOffset()]
+			msg.from = from
 		}
 
 		return err
@@ -91,33 +100,40 @@ func withJSONScanner(raw []byte, read func(*jsontext.Decoder) error) error {
 }
 
 // walk retains offsets because subsequent decoder reads can overwrite returned bytes.
-func walk(dec *jsontext.Decoder, origin int64) (spans []span, batch bool, err error) {
+func walk(dec *jsontext.Decoder, origin int64, maxBatch int) (message, error) {
 	switch dec.PeekKind() {
 	case '{':
 		s, err := walkElement(dec, origin, '{')
-		return []span{s}, false, err
+		return message{spans: []span{s}}, err
 	case '[':
 		if _, err := dec.ReadToken(); err != nil {
-			return nil, false, err
+			return message{}, err
 		}
 
+		msg := message{batch: true}
+
 		for kind := dec.PeekKind(); kind != ']'; kind = dec.PeekKind() {
+			// Use walkElement past the limit so decoding errors match those of recorded elements.
 			s, err := walkElement(dec, origin, kind)
 			if err != nil {
-				return nil, false, err
+				return message{}, err
 			}
 
-			spans = append(spans, s)
+			if maxBatch > 0 && len(msg.spans) == maxBatch {
+				msg.overLimit = true
+			} else {
+				msg.spans = append(msg.spans, s)
+			}
 		}
 
 		_, err := dec.ReadToken()
 
-		return spans, true, err
+		return msg, err
 	default:
 		// ReadValue consumes a cached peek error. SkipValue peeks again
 		// and can replace a transient transport error with a later read.
 		_, err := dec.ReadValue()
-		return nil, false, err
+		return message{}, err
 	}
 }
 
@@ -145,7 +161,7 @@ func walkElement(dec *jsontext.Decoder, origin int64, kind jsontext.Kind) (span,
 			return element, err
 		}
 
-		field := envelopeField(unquoteRequestString(key))
+		field := envelopeField(key)
 
 		raw, err := dec.ReadValue()
 		if err != nil {
@@ -192,7 +208,19 @@ func walkElement(dec *jsontext.Decoder, origin int64, kind jsontext.Kind) (span,
 	return element, err
 }
 
-func envelopeField(name []byte) uint8 {
+func envelopeField(quoted []byte) uint8 {
+	name := quoted[1 : len(quoted)-1]
+	if bytes.IndexByte(quoted, '\\') >= 0 {
+		if len(quoted) > maxQuotedFieldName {
+			return 0
+		}
+
+		var buf [maxQuotedFieldName]byte
+
+		// The literal was validated by the decoder.
+		name, _ = jsontext.AppendUnquote(buf[:0], quoted)
+	}
+
 	switch string(name) {
 	case wireVersionMember:
 		return fieldVersion

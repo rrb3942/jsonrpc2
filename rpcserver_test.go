@@ -850,29 +850,57 @@ func TestRPCServer_ContextValues(t *testing.T) {
 
 func TestRPCServer_Run_MaxBatch_Stream(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		wantBody  string
-		maxBatch  int
-		wantCalls int32
+		name               string
+		input              string
+		wantBody           string
+		maxBatch           int
+		wantCalls          int32
+		wantDecodingErrors int
 	}{
-		{name: "above limit", maxBatch: 1, wantBody: batchLimitReply},
-		{name: "at limit", maxBatch: 2, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
-		{name: "negative limit", maxBatch: -1, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
+		{name: "above limit", input: twoPingRequests, maxBatch: 1, wantBody: batchLimitReply},
+		{name: "at limit", input: twoPingRequests, maxBatch: 2, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
+		{name: "mixed batch at limit", input: mixedPingBatch, maxBatch: 4, wantCalls: 3, wantBody: mixedPingBatchReply, wantDecodingErrors: 1},
+		{name: "negative limit", input: twoPingRequests, maxBatch: -1, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 
 			var output bytes.Buffer
 
-			rp := NewStreamServer(serverTestStream{strings.NewReader(twoPingRequests), &output}, countingPingHandler(&calls))
+			rp := NewStreamServer(serverTestStream{strings.NewReader(tc.input), &output}, countingPingHandler(&calls))
 			rp.MaxBatch = tc.maxBatch
 			rp.SerialBatch = true
+
+			decodeErrors := 0
+			rp.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) { decodeErrors++ }
 
 			assert.ErrorIs(t, rp.Run(t.Context()), io.EOF)
 			assert.JSONEq(t, tc.wantBody, output.String())
 			assert.Equal(t, tc.wantCalls, calls.Load())
+			assert.Equal(t, tc.wantDecodingErrors, decodeErrors, "OnDecodingError calls")
 		})
 	}
+}
+
+func TestRPCServer_Run_StreamContinuesAfterBatchLimit(t *testing.T) {
+	var (
+		calls  atomic.Int32
+		output bytes.Buffer
+	)
+
+	input := strings.NewReader(twoPingRequests + reqPingBody)
+	rp := NewStreamServer(serverTestStream{input, &output}, countingPingHandler(&calls))
+	rp.MaxBatch = 1
+	rp.NoRoutines = true
+	rp.IdleTimeout = serverTestTimeout
+
+	require.ErrorIs(t, rp.Run(t.Context()), io.EOF)
+
+	replies := strings.Split(strings.TrimSpace(output.String()), "\n")
+	require.Len(t, replies, 2, "replies to the oversized batch and the next request")
+	assert.JSONEq(t, batchLimitReply, replies[0])
+	assert.JSONEq(t, pingReply, replies[1])
+	assert.EqualValues(t, 1, calls.Load(), "handler calls for the request after the oversized batch")
 }
 
 func TestRPCServer_Run_RejectNotifications_Stream(t *testing.T) {

@@ -33,7 +33,7 @@ func TestStreamSlowFeed(t *testing.T) {
 		t.Helper()
 
 		start := time.Now()
-		msg, err := newStreamScanner(reader, 0).next()
+		msg, err := newStreamScanner(reader, 0, 0).next()
 		elapsed := time.Since(start)
 
 		require.NoError(t, err)

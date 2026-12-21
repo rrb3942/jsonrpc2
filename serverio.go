@@ -25,7 +25,7 @@ func (read streamReadFunc) Read(buf []byte) (int, error) {
 
 func (rp *RPCServer) streamNext(ctx context.Context) func() (message, error) {
 	if rp.IdleTimeout <= 0 {
-		return newStreamScanner(rp.stream, rp.MaxMessageSize).next
+		return newStreamScanner(rp.stream, rp.MaxMessageSize, rp.MaxBatch).next
 	}
 
 	conn, hasDeadline := rp.stream.(interface{ SetReadDeadline(time.Time) error })
@@ -57,7 +57,7 @@ func (rp *RPCServer) streamNext(ctx context.Context) func() (message, error) {
 
 		return rp.stream.Read(buf)
 	})
-	scanner := newStreamScanner(reader, rp.MaxMessageSize)
+	scanner := newStreamScanner(reader, rp.MaxMessageSize, rp.MaxBatch)
 
 	return func() (message, error) {
 		// Start the budget now, but arm it only if the frame needs more bytes.
@@ -159,7 +159,7 @@ func (rp *RPCServer) readPacket(ctx context.Context, buffer []byte) (message, er
 		return message{from: from}, err
 	}
 
-	return scan(bytes.Clone(buffer[:n]), from)
+	return scan(bytes.Clone(buffer[:n]), from, rp.MaxBatch)
 }
 
 func (rp *RPCServer) writeResponse(ctx context.Context, value any, from net.Addr) error {

@@ -35,7 +35,10 @@ type HTTPHandler struct {
 	// Can be set after creating the handler with NewHTTPHandler.
 	MaxBytes int64
 
-	// MaxBatch is copied to [RPCServer.MaxBatch] before binding.
+	// MaxBatch is copied to [RPCServer.MaxBatch] before binding and enforced while
+	// scanning, so elements past a positive limit are not recorded. With no limit,
+	// per-batch memory and work grow with the element count. Set MaxBatch here to bound
+	// how many elements the first scan records, since a Binder-only limit applies on the rescan.
 	MaxBatch int
 
 	// RejectNotifications is copied to [RPCServer.RejectNotifications] before binding.
@@ -73,6 +76,7 @@ func NewHTTPHandler(handler Handler) *HTTPHandler {
 //  6. Configures an [RPCServer] to process the validated value in a serial batch.
 //  7. Copies MaxBatch and RejectNotifications onto the server, then calls the Binder if set.
 //     If the Binder's context is canceled when Bind returns, responds with 500 and no body.
+//     If the Binder changed MaxBatch, rescans the body with the new limit.
 //  8. Runs the RPCServer and writes the buffered JSON-RPC response, or returns 204
 //     if no response was generated.
 func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
@@ -120,7 +124,7 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	msg, err := scan(raw, nil)
+	msg, err := scan(raw, nil, h.MaxBatch)
 	if err != nil {
 		writeHTTPRPCError(resp, http.StatusOK, ErrParseError)
 		return
@@ -141,6 +145,14 @@ func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 
 			resp.WriteHeader(http.StatusInternalServerError)
 
+			return
+		}
+	}
+
+	// The Binder may change MaxBatch after the scan.
+	if rpcServer.MaxBatch != h.MaxBatch {
+		if msg, err = scan(raw, nil, rpcServer.MaxBatch); err != nil {
+			writeHTTPRPCError(resp, http.StatusOK, ErrParseError)
 			return
 		}
 	}

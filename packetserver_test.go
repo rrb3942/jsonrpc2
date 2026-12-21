@@ -357,6 +357,41 @@ func (c *finitePacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return c.mockPacketConn.WriteTo(p, addr)
 }
 
+func TestRPCServer_Run_MaxBatch_Packet(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		input              string
+		wantBody           string
+		maxBatch           int
+		wantCalls          int32
+		wantDecodingErrors int
+	}{
+		{name: "above limit", input: twoPingRequests, maxBatch: 1, wantBody: batchLimitReply},
+		{name: "mixed batch at limit", input: mixedPingBatch, maxBatch: 4, wantCalls: 3, wantBody: mixedPingBatchReply, wantDecodingErrors: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &finitePacketConn{mockPacketConn: newMockPacketConn()}
+			conn.SendData([]byte(tc.input))
+
+			var calls atomic.Int32
+
+			server := NewPacketServer(conn, countingPingHandler(&calls))
+			server.MaxBatch = tc.maxBatch
+			server.SerialBatch = true
+			server.NoRoutines = true
+
+			decodeErrors := 0
+			server.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) { decodeErrors++ }
+
+			require.ErrorIs(t, runPacketServerWithTimeout(t, server), io.EOF)
+			require.Len(t, conn.writeChan, 1, "datagram replies")
+			assert.JSONEq(t, tc.wantBody, string(<-conn.writeChan))
+			assert.Equal(t, tc.wantCalls, calls.Load())
+			assert.Equal(t, tc.wantDecodingErrors, decodeErrors, "OnDecodingError calls")
+		})
+	}
+}
+
 func TestRPCServer_Run_OversizedDatagramWithoutSender(t *testing.T) {
 	conn := &finitePacketConn{mockPacketConn: newMockPacketConn()}
 	conn.remoteAddr = nil

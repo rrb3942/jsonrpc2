@@ -692,6 +692,12 @@ const (
 	notificationRejectedReply = `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request","data":"notifications are not accepted"}}`
 )
 
+const (
+	mixedPingBatch      = "[" + reqPingBody + "," + pingNotification + "," + pingRequest2 + ",1]"
+	mixedPingBatchReply = "[" + pingReply + "," + pingReply2 +
+		`,{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request","data":"jsonrpc2: decoding error: malformed request object"}}]`
+)
+
 func countingPingHandler(calls *atomic.Int32) *funcHandler {
 	return &funcHandler{funcHandle: func(context.Context, *Request) (any, error) {
 		calls.Add(1)
@@ -702,24 +708,42 @@ func countingPingHandler(calls *atomic.Int32) *funcHandler {
 func TestHTTPHandler_ServeHTTP_MaxBatch(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		input     string
 		wantBody  string
 		maxBatch  int
 		wantCalls int32
 	}{
-		{name: "above limit", maxBatch: 1, wantBody: batchLimitReply},
-		{name: "at limit", maxBatch: 2, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
+		{name: "above limit", input: twoPingRequests, maxBatch: 1, wantBody: batchLimitReply},
+		{name: "at limit", input: twoPingRequests, maxBatch: 2, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
+		{name: "mixed batch at limit", input: mixedPingBatch, maxBatch: 4, wantCalls: 3, wantBody: mixedPingBatchReply},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 
 			handler := NewHTTPHandler(countingPingHandler(&calls))
 			handler.MaxBatch = tc.maxBatch
-			rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(twoPingRequests))
+			rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(tc.input))
 			assert.Equal(t, http.StatusOK, rr.Code)
 			assert.JSONEq(t, tc.wantBody, rr.Body.String())
 			assert.Equal(t, tc.wantCalls, calls.Load())
 		})
 	}
+}
+
+func TestHTTPHandler_ServeHTTP_BinderLowersMaxBatch(t *testing.T) {
+	var calls atomic.Int32
+
+	handler := NewHTTPHandler(countingPingHandler(&calls))
+	handler.MaxBatch = 2
+	handler.Binder = NewFuncBinder(func(_ context.Context, rpc *RPCServer, _ context.CancelCauseFunc) {
+		assert.Equal(t, 2, rpc.MaxBatch, "batch limit before binding")
+		rpc.MaxBatch = 1
+	})
+
+	rr := executeRequest(t, handler, http.MethodPost, "/", "application/json", strings.NewReader(twoPingRequests))
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.JSONEq(t, batchLimitReply, rr.Body.String())
+	assert.Zero(t, calls.Load(), "handler calls for a batch above the Binder's limit")
 }
 
 func TestHTTPHandler_ServeHTTP_RejectNotifications(t *testing.T) {

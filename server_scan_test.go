@@ -275,7 +275,7 @@ func TestStreamScannerSizeLimit(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, input := range []io.Reader{strings.NewReader(tt.input), iotest.OneByteReader(strings.NewReader(tt.input))} {
-				msg, err := newStreamScanner(input, tt.limit).next()
+				msg, err := newStreamScanner(input, tt.limit, 0).next()
 				if tt.err != nil {
 					assert.ErrorIs(t, err, tt.err)
 					assert.Empty(t, msg.raw)
@@ -677,8 +677,20 @@ func TestRPCServer_StreamMarshalErrorDoesNotWrite(t *testing.T) {
 }
 
 func TestRPCServer_StreamPeekPreservesTransportError(t *testing.T) {
-	for _, prefix := range []string{"", "[", "[{", `[{"method":`, `{"params":{"x":[1,`, `[{"params":{"x":["half`} {
-		t.Run(prefix, func(t *testing.T) {
+	for _, tc := range []struct {
+		prefix   string
+		maxBatch int
+	}{
+		{prefix: ""},
+		{prefix: "["},
+		{prefix: "[{"},
+		{prefix: `[{"method":`},
+		{prefix: `{"params":{"x":[1,`},
+		{prefix: `[{"params":{"x":["half`},
+		{prefix: "[0,", maxBatch: 1},
+		{prefix: `[{"a":1},`, maxBatch: 1},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
 			var (
 				reads           int
 				output          bytes.Buffer
@@ -690,7 +702,7 @@ func TestRPCServer_StreamPeekPreservesTransportError(t *testing.T) {
 				reads++
 				switch reads {
 				case 1:
-					return copy(p, prefix), nil
+					return copy(p, tc.prefix), nil
 				case 2:
 					return 0, failed
 				default:
@@ -698,6 +710,7 @@ func TestRPCServer_StreamPeekPreservesTransportError(t *testing.T) {
 				}
 			})
 			rp := NewStreamServer(serverTestStream{input, &output}, nil)
+			rp.MaxBatch = tc.maxBatch
 			rp.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) { decodeCallbacks++ }
 			assert.ErrorIs(t, rp.Run(t.Context()), failed)
 			assert.Equal(t, 2, reads)
@@ -788,7 +801,7 @@ func (c *observedStreamRead) Write(p []byte) (int, error) {
 }
 
 func TestRPCServer_BatchParamsDoNotAliasMessage(t *testing.T) {
-	msg, err := scan([]byte("["+scanTestRequest+","+scanTestRequest+"]"), nil)
+	msg, err := scan([]byte("["+scanTestRequest+","+scanTestRequest+"]"), nil, 0)
 	require.NoError(t, err)
 	require.Len(t, msg.spans, 2)
 
@@ -823,7 +836,7 @@ func TestStreamScannerLimitCountsReadAhead(t *testing.T) {
 		read += n
 
 		return n, err
-	}), limit)
+	}), limit, 0)
 
 	_, err := scanner.next()
 	require.NoError(t, err)
