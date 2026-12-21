@@ -44,7 +44,8 @@ type ClientPoolConfig struct {
 	DialTimeout time.Duration
 
 	// Retries specifies the number of times an operation (Call*, Notify*) should be retried
-	// if it fails with a potentially transient error (e.g., network error, EOF).
+	// after a connection failure, including a connection closed mid-reply. A fully
+	// received reply that fails to parse is not retried.
 	// The minimum effective value is 1 (meaning one initial attempt + one retry).
 	// Defaults to 1 (one initial attempt + one retry) if zero or negative.
 	Retries int
@@ -258,6 +259,8 @@ func releaseMaybeRetry(res *puddle.Resource[*TransportClient], err error, respon
 		switch {
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return false // Do not retry context errors
+		case errors.As(err, new(*replyParseError)):
+			return false // A fully read HTTP reply may come from a server that already processed the request.
 		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed), errors.Is(err, os.ErrClosed):
 			// These errors often indicate a broken connection; retrying with a new one might work.
 			return true

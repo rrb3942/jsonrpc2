@@ -21,6 +21,16 @@ var (
 	ErrHTTPNotJSON = errors.New("jsonrpc2/http: response Content-Type was not application/json")
 )
 
+// replyParseError marks a failure to parse a fully read HTTP reply body, so the
+// pool does not mistake the parser's io.ErrUnexpectedEOF for a broken connection.
+// For a close-delimited body (no Content-Length or chunked encoding), net/http
+// treats a dropped connection as the end of the body, so a resulting parse
+// failure is not retried.
+type replyParseError struct{ err error }
+
+func (e *replyParseError) Error() string { return e.err.Error() }
+func (e *replyParseError) Unwrap() error { return e.err }
+
 // httpTransport reads response bodies without a size limit, as net/http's client does.
 type httpTransport struct {
 	client *http.Client
@@ -82,6 +92,7 @@ func (h *httpTransport) roundTrip(ctx context.Context, request []byte, notify, b
 			return replies, nil
 		}
 
+		err = &replyParseError{err: err}
 		if success {
 			return nil, err
 		}

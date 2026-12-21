@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,6 +114,98 @@ func TestHTTPTransportSyntax(t *testing.T) {
 			assert.ErrorAs(t, err, new(*jsontext.SyntacticError))
 		})
 	}
+}
+
+func TestHTTPClientPoolDoesNotRetryReplyParseError(t *testing.T) {
+	const truncated = `{"jsonrpc":"2.0","id":1,"result":`
+
+	for _, tt := range []struct {
+		name   string
+		body   string
+		status int
+		batch  bool
+	}{
+		{name: "call", body: truncated, status: http.StatusOK},
+		{name: "batch", body: "[" + truncated, status: http.StatusOK, batch: true},
+		{name: "non-2xx", body: truncated, status: http.StatusInternalServerError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+			defer cancel()
+
+			pool, err := NewClientPoolWithDialer(ctx, ClientPoolConfig{URI: server.URL, MaxSize: 1, Retries: 2}, DialTransport)
+			require.NoError(t, err)
+
+			defer pool.Close()
+
+			req := NewRequest(int64(1), "ping")
+			if tt.batch {
+				_, err = pool.CallBatch(ctx, Batch[*Request]{req})
+			} else {
+				_, err = pool.Call(ctx, req)
+			}
+
+			assert.ErrorAs(t, err, new(*jsontext.SyntacticError), "ping reply")
+
+			if tt.status != http.StatusOK {
+				assert.ErrorIs(t, err, ErrHTTPResponse, "ping reply")
+			}
+
+			assert.Equal(t, int32(1), requests.Load(), "requests sent for %s", tt.name)
+		})
+	}
+}
+
+func TestHTTPClientPoolRetriesIncompleteBody(t *testing.T) {
+	var requests atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) != 1 {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, pingReply)
+
+			return
+		}
+
+		_, err := io.Copy(io.Discard, r.Body)
+		if !assert.NoError(t, err, "read the first request body") {
+			return
+		}
+
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if !assert.NoError(t, err, "hijack the first connection") {
+			return
+		}
+
+		defer func() { _ = conn.Close() }()
+
+		_, err = rw.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+		assert.NoError(t, err, "write the partial reply")
+		assert.NoError(t, rw.Flush(), "flush the partial reply")
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+	defer cancel()
+
+	pool, err := NewClientPoolWithDialer(ctx, ClientPoolConfig{URI: server.URL, MaxSize: 1, Retries: 2}, DialTransport)
+	require.NoError(t, err)
+
+	defer pool.Close()
+
+	_, err = pool.Call(ctx, NewRequest(int64(1), "ping"))
+	assert.NoError(t, err, "pool.Call(ping)")
+	assert.Equal(t, int32(2), requests.Load(), "requests sent for pool.Call(ping)")
 }
 
 func TestHTTPTransportCloseAndNilRequest(t *testing.T) {
