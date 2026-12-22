@@ -13,6 +13,10 @@ var (
 	ErrDecoding = errors.New("jsonrpc2: decoding error")
 	// ErrJSONTooLarge indicates the incoming message exceeded its read limit.
 	ErrJSONTooLarge = errors.New("jsonrpc2: JSON payload larger than configured read limit")
+	// ErrBatchTooLarge identifies a batch over MaxBatch. The server passes it to
+	// [Callbacks.OnDecodingError] when it refuses one, and a client matches the
+	// received response's [Error] against it with [errors.Is].
+	ErrBatchTooLarge = errors.New("jsonrpc2: " + batchLimitErrorData)
 )
 
 var wireJSONOptions = jsontext.AllowDuplicateNames(true)

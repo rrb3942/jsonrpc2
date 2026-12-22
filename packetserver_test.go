@@ -364,9 +364,12 @@ func TestRPCServer_Run_MaxBatch_Packet(t *testing.T) {
 		wantBody           string
 		maxBatch           int
 		wantCalls          int32
+		wantRefused        bool
 		wantDecodingErrors int
 	}{
-		{name: "above limit", input: twoPingRequests, maxBatch: 1, wantCalls: 1, wantBody: batchLimitReply},
+		{name: "above limit", input: twoPingRequests, maxBatch: 1, wantCalls: 1, wantBody: batchLimitReply, wantDecodingErrors: 1, wantRefused: true},
+		{name: "notifications above limit", input: twoPingNotifications, maxBatch: 1, wantCalls: 1, wantBody: batchLimitReply, wantDecodingErrors: 1, wantRefused: true},
+		{name: "invalid elements above limit", input: "[1,2,3]", maxBatch: 2, wantCalls: 1, wantBody: batchLimitReply, wantDecodingErrors: 1, wantRefused: true},
 		{name: "mixed batch at limit", input: mixedPingBatch, maxBatch: 4, wantCalls: 4, wantBody: mixedPingBatchReply, wantDecodingErrors: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -382,7 +385,14 @@ func TestRPCServer_Run_MaxBatch_Packet(t *testing.T) {
 			server.NoRoutines = true
 
 			decodeErrors := 0
-			server.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) { decodeErrors++ }
+			server.Callbacks.OnDecodingError = func(_ context.Context, raw json.RawMessage, err error) {
+				decodeErrors++
+
+				if tc.wantRefused {
+					assert.ErrorIs(t, err, ErrBatchTooLarge, "OnDecodingError error for %s", tc.input)
+					assert.Equal(t, tc.input, string(raw), "OnDecodingError raw")
+				}
+			}
 
 			require.ErrorIs(t, runPacketServerWithTimeout(t, server), io.EOF)
 			require.Len(t, conn.writeChan, 2, "datagram replies")
@@ -412,6 +422,29 @@ func TestRPCServer_Run_OversizedDatagramWithoutSender(t *testing.T) {
 	assert.Empty(t, conn.writeAddrs, "reply destinations when the sender address is unavailable")
 	require.Len(t, callbackErrors, 1, "OnDecodingError calls")
 	assert.ErrorIs(t, callbackErrors[0], ErrJSONTooLarge, "OnDecodingError error")
+}
+
+func TestRPCServer_Run_BatchLimitDatagramWithoutSender(t *testing.T) {
+	conn := &finitePacketConn{mockPacketConn: newMockPacketConn()}
+	conn.remoteAddr = nil
+	conn.SendData([]byte(twoPingRequests))
+
+	server := NewPacketServer(conn, NewFuncHandler(testHandler))
+	server.MaxBatch = 1
+	server.NoRoutines = true
+
+	var callbackErrors []error
+
+	server.Callbacks.OnDecodingError = func(_ context.Context, raw json.RawMessage, err error) {
+		assert.Equal(t, twoPingRequests, string(raw), "OnDecodingError raw")
+
+		callbackErrors = append(callbackErrors, err)
+	}
+
+	assert.ErrorIs(t, runPacketServerWithTimeout(t, server), io.EOF, "Run continues to the next read")
+	assert.Empty(t, conn.writeAddrs, "reply destinations when the sender address is unavailable")
+	require.Len(t, callbackErrors, 1, "OnDecodingError calls")
+	assert.ErrorIs(t, callbackErrors[0], ErrBatchTooLarge, "OnDecodingError error")
 }
 
 func TestRPCServer_Run_MalformedDatagram(t *testing.T) {

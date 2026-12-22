@@ -50,10 +50,12 @@ type Callbacks struct {
 	OnExit func(ctx context.Context, err error)
 
 	// OnDecodingError receives the parse and validation errors the RPC server reports:
-	// a message that fails to parse, an invalid JSON-RPC request object, or
-	// [ErrJSONTooLarge].
+	// a message that fails to parse, an invalid JSON-RPC request object,
+	// [ErrJSONTooLarge], or [ErrBatchTooLarge] for a batch over MaxBatch.
 	// The `raw` parameter can contain a complete request object rejected during
-	// validation, or it can be incomplete or nil when decoding fails.
+	// validation, or it can be incomplete or nil when decoding fails. With
+	// [ErrBatchTooLarge] it is the complete batch message, which can be as large as
+	// the byte limit allows.
 	// The `err` parameter provides details about the decoding failure (e.g.,
 	// JSON syntax error, invalid structure).
 	// Errors such as packet decode failures may be wrapped, so use [errors.As] or [errors.Is] to match them.

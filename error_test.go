@@ -229,6 +229,59 @@ func TestErrorIs(t *testing.T) {
 	}
 }
 
+func TestErrorIsBatchTooLarge(t *testing.T) {
+	received := func(wire string) Error {
+		var e Error
+
+		if err := json.Unmarshal([]byte(wire), &e); err != nil {
+			t.Fatalf("Unmarshal(%s): %v", wire, err)
+		}
+
+		return e
+	}
+
+	const prefix = `{"code":-32001,"message":"Message too large"`
+
+	for _, tc := range []struct {
+		name string
+		err  Error
+		want bool
+	}{
+		{name: "received", err: received(prefix + `,"data":"batch exceeds the server's batch size limit"}`), want: true},
+		{name: "received escaped", err: received(prefix + `,"data":"\u0062atch exceeds the server\u0027s batch size limit"}`), want: true},
+		{name: "local", err: ErrMessageTooLarge.WithData(batchLimitErrorData), want: true},
+		{name: "absent data", err: received(prefix + `}`)},
+		{name: "byte-size sentinel", err: ErrMessageTooLarge},
+		{name: "received other string", err: received(prefix + `,"data":"too big"}`)},
+		{name: "local other string", err: ErrMessageTooLarge.WithData("too big")},
+		{name: "received non-string", err: received(prefix + `,"data":["batch exceeds the server's batch size limit"]}`)},
+		{name: "local non-string", err: ErrMessageTooLarge.WithData(1)},
+		{name: "null data", err: received(prefix + `,"data":null}`)},
+		{name: "local nil data", err: ErrMessageTooLarge.WithData(nil)},
+		{name: "other code", err: ErrInvalidRequest.WithData(batchLimitErrorData)},
+		{name: "zero Error", err: Error{}},
+		{name: "not present", err: Error{Code: ErrMessageTooLarge.Code, Data: NewErrorData(batchLimitErrorData)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := errors.Is(tc.err, ErrBatchTooLarge); got != tc.want {
+				t.Errorf("errors.Is(%#v, ErrBatchTooLarge) = %t, want %t", tc.err, got, tc.want)
+			}
+
+			if got := errors.Is(&tc.err, ErrBatchTooLarge); got != tc.want {
+				t.Errorf("errors.Is(&%#v, ErrBatchTooLarge) = %t, want %t", tc.err, got, tc.want)
+			}
+
+			if errors.Is(tc.err, ErrJSONTooLarge) {
+				t.Errorf("errors.Is(%#v, ErrJSONTooLarge) = true, want false", tc.err)
+			}
+
+			if tc.want && !errors.Is(tc.err, ErrMessageTooLarge) {
+				t.Errorf("errors.Is(%#v, ErrMessageTooLarge) = false, want true", tc.err)
+			}
+		})
+	}
+}
+
 func TestErrorIsZero(t *testing.T) {
 	var zeroErr Error
 

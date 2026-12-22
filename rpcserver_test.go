@@ -855,9 +855,12 @@ func TestRPCServer_Run_MaxBatch_Stream(t *testing.T) {
 		wantBody           string
 		maxBatch           int
 		wantCalls          int32
+		wantRefused        bool
 		wantDecodingErrors int
 	}{
-		{name: "above limit", input: twoPingRequests, maxBatch: 1, wantBody: batchLimitReply},
+		{name: "above limit", input: twoPingRequests, maxBatch: 1, wantBody: batchLimitReply, wantDecodingErrors: 1, wantRefused: true},
+		{name: "notifications above limit", input: twoPingNotifications, maxBatch: 1, wantBody: batchLimitReply, wantDecodingErrors: 1, wantRefused: true},
+		{name: "invalid elements above limit", input: "[1,2,3]", maxBatch: 2, wantBody: batchLimitReply, wantDecodingErrors: 1, wantRefused: true},
 		{name: "at limit", input: twoPingRequests, maxBatch: 2, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
 		{name: "mixed batch at limit", input: mixedPingBatch, maxBatch: 4, wantCalls: 3, wantBody: mixedPingBatchReply, wantDecodingErrors: 1},
 		{name: "negative limit", input: twoPingRequests, maxBatch: -1, wantCalls: 2, wantBody: "[" + pingReply + "," + pingReply2 + "]"},
@@ -872,7 +875,14 @@ func TestRPCServer_Run_MaxBatch_Stream(t *testing.T) {
 			rp.SerialBatch = true
 
 			decodeErrors := 0
-			rp.Callbacks.OnDecodingError = func(context.Context, json.RawMessage, error) { decodeErrors++ }
+			rp.Callbacks.OnDecodingError = func(_ context.Context, raw json.RawMessage, err error) {
+				decodeErrors++
+
+				if tc.wantRefused {
+					assert.ErrorIs(t, err, ErrBatchTooLarge, "OnDecodingError error for %s", tc.input)
+					assert.Equal(t, tc.input, string(raw), "OnDecodingError raw")
+				}
+			}
 
 			assert.ErrorIs(t, rp.Run(t.Context()), io.EOF)
 			assert.JSONEq(t, tc.wantBody, output.String())
@@ -928,7 +938,8 @@ func TestRPCServer_Run_BatchLimit_TransportClient(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, resps, 1, "replies to a batch above the limit")
 	assert.True(t, resps[0].ID.IsNull(), "reply ID for a batch above the limit")
-	assert.Equal(t, ErrMessageTooLarge.Code, resps[0].Error.Code, "error code for a batch above the limit")
+	assert.ErrorIs(t, resps[0].Error, ErrMessageTooLarge, "error for a batch above the limit")
+	assert.ErrorIs(t, resps[0].Error, ErrBatchTooLarge, "error for a batch above the limit")
 
 	resps, err = client.CallBatch(ctx, Batch[*Request]{NewRequest(int64(3), "ping")})
 	require.NoError(t, err)

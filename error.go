@@ -22,8 +22,9 @@ var (
 	// reading the reply; clients must still treat a plain connection error as a
 	// transport failure. Packet servers send it best-effort and continue serving.
 	//
-	// A batch-limit refusal carries a string in Data. Stream and packet serving
-	// continue after it, and HTTP returns status 200.
+	// A batch-limit refusal carries a string in Data, and [errors.Is] with
+	// [ErrBatchTooLarge] recognizes it. Stream and packet serving continue after it,
+	// and HTTP returns status 200.
 	//
 	// A later call on the connection may receive the response to an oversized
 	// notification; use Call when exact attribution matters. It may also receive the
@@ -38,7 +39,8 @@ var (
 //
 // This type implements the standard Go `error` interface via its [Error.Error] method,
 // allowing it to be used in standard Go error handling patterns. It also supports
-// comparison using [errors.Is] by comparing error codes (see [Error.Is]).
+// comparison using [errors.Is], by error code and, for [ErrBatchTooLarge], by Data
+// (see [Error.Is]).
 //
 // Use the constructor functions [NewError] or [NewErrorWithData] to create valid
 // instances. Access the error details using the [Error.Code], [Error.Message],
@@ -126,10 +128,14 @@ func (e Error) WithData(data any) Error {
 }
 
 // Is reports whether the target error `t` is considered equivalent to this [Error] `e`.
-// Equivalence is determined solely by comparing the [Error.Code] fields of non-zero errors (created via NewError methods or Unmarshaled).
-// This allows using [errors.Is] to check if an error matches one of the predefined
-// error types (like [ErrInvalidParams], [ErrMethodNotFound], etc.) regardless of
-// the message or data content.
+// Two non-zero errors (created via NewError methods or Unmarshaled) are equivalent
+// when their [Error.Code] fields are equal. This allows using [errors.Is] to check
+// if an error matches one of the predefined error types (like [ErrInvalidParams],
+// [ErrMethodNotFound], etc.) regardless of the message or data content.
+//
+// The one other match is [ErrBatchTooLarge]: a non-zero Error with the
+// [ErrMessageTooLarge] code and the batch-limit string in Data, as a server sends
+// when it refuses a batch over MaxBatch.
 //
 // Example:
 //
@@ -162,7 +168,23 @@ func (e Error) Is(t error) bool {
 		return e.present && jerr.present && e.Code == jerr.Code
 	}
 
-	return false
+	return t == ErrBatchTooLarge && e.isBatchLimit()
+}
+
+// isBatchLimit reports whether e is the refusal of a batch over MaxBatch.
+func (e Error) isBatchLimit() bool {
+	if !e.present || e.Code != ErrMessageTooLarge.Code {
+		return false
+	}
+
+	// Received Data is raw JSON, which another encoder may escape differently.
+	// Data set by WithData holds the Go value, which Unmarshal does not accept.
+	text, ok := e.Data.Value().(string)
+	if !ok && e.Data.Unmarshal(&text) != nil {
+		return false
+	}
+
+	return text == batchLimitErrorData
 }
 
 // IsZero reports whether the Error instance is the zero value.
