@@ -320,8 +320,9 @@ func (c *TransportClient) Notify(ctx context.Context, n *Notification) error {
 //	err := client.NotifyBatch(context.Background(), batchNotif)
 //	// ... handle potential send error ...
 //
-// An oversized notification may cause the next call on a reused network connection
-// to receive the server’s message-too-large error; use Call when exact attribution matters.
+// An oversized notification, or a notification batch over the server's MaxBatch,
+// may cause a later call on a reused network connection to receive the server’s
+// message-too-large error; use Call when exact attribution matters.
 func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification]) error {
 	if _, err := c.call(ctx, n, true, false, 0); err != nil {
 		return err
@@ -342,8 +343,9 @@ func (c *TransportClient) NotifyBatch(ctx context.Context, n Batch[*Notification
 //	err := client.NotifyRaw(context.Background(), rawNotif)
 //	// ... handle potential send error ...
 //
-// An oversized notification may cause the next call on a reused network connection
-// to receive the server’s message-too-large error; use Call when exact attribution matters.
+// An oversized notification, or a notification batch over the server's MaxBatch,
+// may cause a later call on a reused network connection to receive the server’s
+// message-too-large error; use Call when exact attribution matters.
 func (c *TransportClient) NotifyRaw(ctx context.Context, n RawNotification) error {
 	if _, err := c.call(ctx, json.RawMessage(n), true, false, 0); err != nil {
 		return err

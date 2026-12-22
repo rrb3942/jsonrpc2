@@ -903,6 +903,40 @@ func TestRPCServer_Run_StreamContinuesAfterBatchLimit(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Load(), "handler calls for the request after the oversized batch")
 }
 
+func TestRPCServer_Run_BatchLimit_TransportClient(t *testing.T) {
+	var calls atomic.Int32
+
+	serverConn, clientConn := net.Pipe()
+	rp := NewStreamServer(serverConn, countingPingHandler(&calls))
+	rp.MaxBatch = 1
+
+	done := make(chan error, 1)
+	go func() { done <- rp.Run(t.Context()) }()
+
+	// A client over an established stream cannot redial, so the second batch proves the connection survived.
+	client := NewTransportClientIO(clientConn)
+
+	defer func() {
+		assert.NoError(t, client.Close())
+		assert.ErrorIs(t, <-done, io.EOF)
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+	defer cancel()
+
+	resps, err := client.CallBatch(ctx, Batch[*Request]{NewRequest(int64(1), "ping"), NewRequest(int64(2), "ping")})
+	require.NoError(t, err)
+	require.Len(t, resps, 1, "replies to a batch above the limit")
+	assert.True(t, resps[0].ID.IsNull(), "reply ID for a batch above the limit")
+	assert.Equal(t, ErrMessageTooLarge.Code, resps[0].Error.Code, "error code for a batch above the limit")
+
+	resps, err = client.CallBatch(ctx, Batch[*Request]{NewRequest(int64(3), "ping")})
+	require.NoError(t, err)
+	require.Len(t, resps, 1, "replies to a batch within the limit")
+	assert.False(t, resps[0].IsError(), "reply to a batch within the limit")
+	assert.EqualValues(t, 1, calls.Load(), "handler calls")
+}
+
 func TestRPCServer_Run_RejectNotifications_Stream(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

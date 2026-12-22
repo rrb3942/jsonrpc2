@@ -35,7 +35,8 @@ type HTTPHandler struct {
 	// Can be set after creating the handler with NewHTTPHandler.
 	MaxBytes int64
 
-	// MaxBatch is copied to [RPCServer.MaxBatch] before binding and enforced while
+	// MaxBatch is copied to [RPCServer.MaxBatch] before binding. A larger batch gets
+	// a single [ErrMessageTooLarge] reply with status 200. The limit is enforced while
 	// scanning, so elements past a positive limit are not recorded. With no limit,
 	// per-batch memory and work grow with the element count. Set MaxBatch here to bound
 	// how many elements the first scan records, since a Binder-only limit applies on the rescan.
@@ -78,7 +79,8 @@ func NewHTTPHandler(handler Handler) *HTTPHandler {
 //     If the Binder's context is canceled when Bind returns, responds with 500 and no body.
 //     If the Binder changed MaxBatch, rescans the body with the new limit.
 //  8. Runs the RPCServer and writes the buffered JSON-RPC response, or returns 204
-//     if no response was generated.
+//     if no response was generated. A batch over MaxBatch yields 200 with a JSON-RPC
+//     Message too large error.
 func (h *HTTPHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		resp.Header().Set("Allow", http.MethodPost)

@@ -458,10 +458,11 @@ func (cp *ClientPool) Notify(ctx context.Context, notify *Notification) (err err
 // using [TransportClient.NotifyBatch].
 // Handles retries similarly to [ClientPool.Notify].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
-// An oversized notification may cause the next call on its connection to receive
-// the server’s message-too-large error when it is a reused network connection;
-// use Call when exact attribution matters. HTTP notifications wait for the HTTP
-// exchange, discard the RPC reply, and can return a response read error.
+// An oversized notification, or a notification batch over the server's MaxBatch,
+// may cause a later call on its connection to receive the server’s
+// message-too-large error when it is a reused network connection; use Call when
+// exact attribution matters. HTTP notifications wait for the HTTP exchange,
+// discard the RPC reply, and can return a response read error.
 func (cp *ClientPool) NotifyBatch(ctx context.Context, notify Batch[*Notification]) (err error) {
 	for range cp.retries {
 		if cerr := ctx.Err(); cerr != nil {
@@ -489,10 +490,11 @@ func (cp *ClientPool) NotifyBatch(ctx context.Context, notify Batch[*Notificatio
 // using [TransportClient.NotifyRaw].
 // Handles retries similarly to [ClientPool.Notify].
 // Returns [ErrRetriesExceeded] if retries are exhausted.
-// An oversized notification may cause the next call on its connection to receive
-// the server’s message-too-large error when it is a reused network connection;
-// use Call when exact attribution matters. HTTP notifications wait for the HTTP
-// exchange, discard the RPC reply, and can return a response read error.
+// An oversized notification, or a notification batch over the server's MaxBatch,
+// may cause a later call on its connection to receive the server’s
+// message-too-large error when it is a reused network connection; use Call when
+// exact attribution matters. HTTP notifications wait for the HTTP exchange,
+// discard the RPC reply, and can return a response read error.
 func (cp *ClientPool) NotifyRaw(ctx context.Context, notify RawNotification) (err error) {
 	for range cp.retries {
 		if cerr := ctx.Err(); cerr != nil {

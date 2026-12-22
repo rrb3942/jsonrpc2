@@ -1149,6 +1149,7 @@ func TestOversizedRejectionCheck(t *testing.T) {
 	assert.Zero(t, testing.AllocsPerRun(100, func() { matched = isOversizedRejection(resp) }))
 	assert.True(t, matched)
 	assert.False(t, isOversizedRejection(nil))
+	assert.True(t, isOversizedRejection(NewResponseError(ErrMessageTooLarge.WithData(batchLimitErrorData))), "batch-limit refusal")
 
 	resp.ID = NewID(int64(1))
 	assert.False(t, isOversizedRejection(resp))

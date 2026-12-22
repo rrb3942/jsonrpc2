@@ -14,12 +14,21 @@ var (
 	ErrInternalError    = NewError(-32603, "Internal error")    // Internal JSON-RPC error.
 	ErrServerOverloaded = NewError(-32000, "Server overloaded") // Reserved for implementation-defined server-errors (-32000 to -32099).
 
-	// ErrMessageTooLarge is sent best-effort before a stream closes. If excess request
-	// data exceeds socket buffers, the client write may reset before reading the reply;
-	// clients must still treat a plain connection error as a transport failure. An
-	// oversized notification may leave this response for the next call on the
-	// connection; use Call when exact attribution matters. Packet servers send
-	// this error best-effort and continue serving.
+	// ErrMessageTooLarge refuses a message over the byte-size limit, or a batch over
+	// MaxBatch.
+	//
+	// A byte-size refusal has no Data. It is sent best-effort before a stream closes.
+	// If excess request data exceeds socket buffers, the client write may reset before
+	// reading the reply; clients must still treat a plain connection error as a
+	// transport failure. Packet servers send it best-effort and continue serving.
+	//
+	// A batch-limit refusal carries a string in Data. Stream and packet serving
+	// continue after it, and HTTP returns status 200.
+	//
+	// A later call on the connection may receive the response to an oversized
+	// notification; use Call when exact attribution matters. It may also receive the
+	// response to a notification batch over MaxBatch; see Readme.md § Message size
+	// limits.
 	ErrMessageTooLarge = NewError(-32001, "Message too large")
 )
 
@@ -37,8 +46,8 @@ var (
 // Error instance is uninitialized using [Error.IsZero].
 //
 // A server's Invalid Request errors for invalid request envelopes and invalid batch
-// elements carry the request scanner's diagnostic in Data. Empty-batch, batch-limit
-// and notification-policy errors carry their own data or none.
+// elements carry the request scanner's diagnostic in Data. Empty-batch and
+// notification-policy errors carry their own data or none.
 //
 // See: https://www.jsonrpc.org/specification#error_object
 //

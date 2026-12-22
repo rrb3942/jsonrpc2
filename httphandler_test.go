@@ -688,7 +688,7 @@ const (
 	pingReply2                = `{"jsonrpc":"2.0","id":2,"result":"pong"}`
 	pingRequest2              = `{"jsonrpc":"2.0","method":"ping","id":2}`
 	twoPingRequests           = "[" + reqPingBody + "," + pingRequest2 + "]"
-	batchLimitReply           = `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request","data":"batch exceeds the server's batch size limit"}}`
+	batchLimitReply           = `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Message too large","data":"batch exceeds the server's batch size limit"}}`
 	notificationRejectedReply = `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request","data":"notifications are not accepted"}}`
 )
 
