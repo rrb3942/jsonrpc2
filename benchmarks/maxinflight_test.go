@@ -23,23 +23,25 @@ func BenchmarkStreamMaxInFlight(b *testing.B) {
 		return recordHandled, nil
 	})
 
-	for _, limit := range []int{0, 250} {
-		b.Run("limit="+strconv.Itoa(limit), func(b *testing.B) {
-			ctx := b.Context()
-			b.ReportAllocs()
-			for b.Loop() {
-				var counted countingWriter
-				server := streamServer(&streamConn{strings.NewReader(stream), &counted}, handler)
-				server.WaitOnClose = true // Write every reply after the reader reaches EOF.
-				server.SetMaxInFlight(limit)
-				if err := server.Run(ctx); !errors.Is(err, io.EOF) {
-					b.Fatalf("stream Run: got %v, want EOF", err)
+	withJSONLibraries(b, func(b *testing.B) {
+		for _, limit := range []int{0, 250} {
+			b.Run("limit="+strconv.Itoa(limit), func(b *testing.B) {
+				ctx := b.Context()
+				b.ReportAllocs()
+				for b.Loop() {
+					var counted countingWriter
+					server := streamServer(&streamConn{strings.NewReader(stream), &counted}, handler)
+					server.WaitOnClose = true // Write every reply after the reader reaches EOF.
+					server.SetMaxInFlight(limit)
+					if err := server.Run(ctx); !errors.Is(err, io.EOF) {
+						b.Fatalf("stream Run: got %v, want EOF", err)
+					}
+					if counted.writes != pipelined {
+						b.Fatalf("stream returned %d responses, want %d", counted.writes, pipelined)
+					}
 				}
-				if counted.writes != pipelined {
-					b.Fatalf("stream returned %d responses, want %d", counted.writes, pipelined)
-				}
-			}
-			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*pipelined), "ns/msg")
-		})
-	}
+				b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*pipelined), "ns/msg")
+			})
+		}
+	})
 }

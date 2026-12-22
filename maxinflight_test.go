@@ -503,37 +503,97 @@ func TestRPCServer_SetMaxInFlight_DisconnectCancelsHandlers(t *testing.T) {
 	}
 }
 
-// Handlers here finish while Run is deciding whether to wait. A lost wake-up
-// leaves the bubble deadlocked, which synctest reports. The window is small, so
-// this needs many messages, and catches a wrong order mostly under -race.
-func TestRPCServer_SetMaxInFlight_NoLostWake(t *testing.T) {
-	const messages = 10_000
-
-	for _, limit := range []int{1, 3} {
-		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+func TestRPCServer_SetMaxInFlight_NoRoutines(t *testing.T) {
+	for _, transport := range inFlightTransports {
+		t.Run(transport, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				var running, peak, calls atomic.Int64
+				ft := newInFlightTest(transport)
+				close(ft.release)
 
-				input := strings.NewReader(strings.Repeat(reqPingBody, messages))
-				server := NewStreamServer(serverTestStream{input, io.Discard},
-					NewFuncHandler(func(context.Context, *Request) (any, error) {
-						calls.Add(1)
-
-						now := running.Add(1)
-						defer running.Add(-1)
-
-						for old := peak.Load(); now > old && !peak.CompareAndSwap(old, now); {
-							old = peak.Load()
-						}
-
-						return "pong", nil
-					}))
-				server.SetMaxInFlight(limit)
-
-				assert.ErrorIs(t, server.Run(t.Context()), io.EOF)
-				assert.EqualValues(t, messages, calls.Load(), "handler calls")
-				assert.LessOrEqual(t, peak.Load(), int64(limit), "handlers running at once")
+				ft.server.NoRoutines = true
+				ft.server.SetMaxInFlight(1)
+				ft.send(1, 3)
+				ft.run(t)
+				ft.assertSettled(t, 3, 4, "with every message sent")
+				ft.assertReplies(t, 3)
 			})
 		})
 	}
+}
+
+func TestRPCServer_SetMaxInFlight_Notifications(t *testing.T) {
+	for _, transport := range inFlightTransports {
+		t.Run(transport, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ft := newInFlightTest(transport)
+				close(ft.release)
+				ft.server.SetMaxInFlight(1)
+
+				for range 3 {
+					ft.conn.SendData([]byte(pingNotification))
+				}
+
+				ft.run(t)
+				ft.assertSettled(t, 3, 4, "with every notification sent")
+				assert.Empty(t, ft.conn.writeChan, "replies to notifications")
+			})
+		})
+	}
+}
+
+// Under -race this checks that the limit can change while Run reads it.
+func TestRPCServer_SetMaxInFlight_ChangeDuringTraffic(t *testing.T) {
+	const messages = 1000
+
+	var calls atomic.Int32
+
+	input := strings.NewReader(strings.Repeat(reqPingBody, messages))
+	server := NewStreamServer(serverTestStream{input, io.Discard}, countingPingHandler(&calls))
+
+	ctx, cancel := context.WithTimeout(t.Context(), serverTestTimeout)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- server.Run(ctx) }()
+
+	for limit := 0; len(done) == 0; limit = (limit + 1) % 4 {
+		server.SetMaxInFlight(limit)
+	}
+
+	assert.ErrorIs(t, <-done, io.EOF)
+	assert.EqualValues(t, messages, calls.Load(), "handler calls")
+}
+
+// Handlers here finish while Run is deciding whether to wait. A lost wake-up
+// leaves the bubble deadlocked, which synctest reports. This is best effort: the
+// window is so small that a wrong order in the release can pass a run, even with
+// this many messages under -race, and usually passes without it.
+func TestRPCServer_SetMaxInFlight_NoLostWake(t *testing.T) {
+	const messages = 20_000
+
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			calls, running atomic.Int32
+			overlapped     atomic.Bool
+		)
+
+		input := strings.NewReader(strings.Repeat(reqPingBody, messages))
+		server := NewStreamServer(serverTestStream{input, io.Discard},
+			NewFuncHandler(func(context.Context, *Request) (any, error) {
+				calls.Add(1)
+
+				if running.Add(1) > 1 {
+					overlapped.Store(true)
+				}
+
+				running.Add(-1)
+
+				return "pong", nil
+			}))
+		server.SetMaxInFlight(1)
+
+		assert.ErrorIs(t, server.Run(t.Context()), io.EOF)
+		assert.EqualValues(t, messages, calls.Load(), "handler calls")
+		assert.False(t, overlapped.Load(), "handlers overlapped at a limit of 1")
+	})
 }

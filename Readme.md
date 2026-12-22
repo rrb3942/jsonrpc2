@@ -199,7 +199,7 @@ wait for handlers that ignore cancellation.
 
 ## Limiting messages in flight
 
-By default, a stream or packet server handles every message it reads in its own goroutine with no limit, so a client that never reads its replies can grow memory without bound. `RPCServer.SetMaxInFlight` limits how many messages one `RPCServer` handles at once. A message counts until its reply is written, and a batch counts as one. At the limit the server stops reading until a message finishes, and refuses and drops nothing itself. Set it from a `Binder`:
+By default, a stream or packet server handles every message it reads in its own goroutine with no limit, so a client that never reads its replies can grow memory without bound. `RPCServer.SetMaxInFlight` limits how many messages one `RPCServer` handles at once. A message counts until its reply is written or fails to write, and a batch counts as one. At the limit the server stops reading until a message finishes, and refuses and drops nothing itself. Set it from a `Binder`:
 
 ```go
 server.Binder = jsonrpc2.NewFuncBinder(func(_ context.Context, rpc *jsonrpc2.RPCServer, _ context.CancelCauseFunc) {
@@ -207,7 +207,7 @@ server.Binder = jsonrpc2.NewFuncBinder(func(_ context.Context, rpc *jsonrpc2.RPC
 })
 ```
 
-At the limit the server cannot notice a disconnect, and on UDP the kernel drops datagrams once the socket buffer is full. The limit counts messages, not bytes, so set `MaxMessageSize` too. Set `IdleTimeout` so that a reply the client never reads times out and frees its place. Each of a packet server's `PacketRoutines` has its own limit. See [`SetMaxInFlight`](https://pkg.go.dev/github.com/rrb3942/jsonrpc2#RPCServer.SetMaxInFlight) for details.
+At the limit the server cannot notice a disconnect, and on UDP the kernel drops datagrams once the socket buffer is full. The limit counts messages, not bytes, so set `MaxMessageSize` and `MaxBatch` too. Set `IdleTimeout` so that a reply the client never reads times out and frees its place. Each of a packet server's `PacketRoutines` has its own limit. See [`SetMaxInFlight`](https://pkg.go.dev/github.com/rrb3942/jsonrpc2#RPCServer.SetMaxInFlight) for details.
 
 ## Client notes
 

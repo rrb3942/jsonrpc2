@@ -120,8 +120,9 @@ func NewPacketServer(conn net.PacketConn, handler Handler) *RPCServer {
 // message.
 //
 // At the limit Run stops reading until a message finishes. It refuses and drops
-// nothing, and the wait does not count toward IdleTimeout. Streams push back on
-// the sender, while on UDP the kernel drops datagrams once the socket buffer is full.
+// nothing, and the wait does not count toward this RPCServer's IdleTimeout. Streams
+// push back on the sender, while on UDP the kernel drops datagrams once the socket
+// buffer is full.
 //
 // SetMaxInFlight may be called before or during Run, for example from a [Binder]
 // or a handler. Raising or removing the limit takes effect at once. Lowering it
@@ -129,14 +130,20 @@ func NewPacketServer(conn net.PacketConn, handler Handler) *RPCServer {
 // Run then reads again once fewer than n messages remain.
 //
 // The limit has costs and gaps to weigh when choosing n:
-//   - At the limit Run cannot notice that the peer has gone, and so cancel the
-//     running handlers, until a message finishes. A limit of 1 behaves like
-//     NoRoutines in this respect.
-//   - It bounds messages, not bytes. Requests alone can hold about n times
-//     MaxMessageSize, and nothing bounds them on a stream without a MaxMessageSize.
-//     A batch's elements still run concurrently unless SerialBatch is set.
+//   - At the limit Run cannot notice that the peer has gone or that Close was
+//     called, and so cancel the running handlers, until a message finishes. That
+//     never happens if every handler waits only for its context, so cancel the
+//     context passed to Run to end it. A limit of 1 behaves like NoRoutines in
+//     this respect.
+//   - It bounds messages, not bytes. Requests can hold about n times MaxMessageSize,
+//     plus a cost per batch element that can be many times larger, so set both
+//     MaxMessageSize and MaxBatch. A batch's elements still run concurrently
+//     unless SerialBatch is set.
 //   - It applies to one RPCServer. [Server.ServePacket] runs PacketRoutines of them
-//     on one socket, so the socket's total is n times PacketRoutines.
+//     on one socket, so the socket's total is n times PacketRoutines. They share one
+//     read deadline, extended only when one of them starts a read. While some wait
+//     at the limit, an idle one's older deadline can expire and end the whole server
+//     less than IdleTimeout after the last datagram.
 //   - Without an IdleTimeout, a stream peer that stops reading replies can hold all
 //     n slots, and Run then reads nothing more from it, until the peer reads again,
 //     its connection fails, or ctx is canceled. With one, blocked writes time out
