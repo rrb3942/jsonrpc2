@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,6 +39,8 @@ const (
 //   - NoRoutines: If true, processes each incoming request or batch synchronously within
 //     the main [RPCServer.Run] loop. If false (default), spawns a new goroutine for each
 //     request or batch. Batch members may still be processed concurrently based on SerialBatch.
+//   - [RPCServer.SetMaxInFlight]: Limits how many messages are handled at once. Unlimited by
+//     default, so a peer that never reads its replies can grow memory without bound.
 //   - WaitOnClose: If true, when [RPCServer.Run] shuts down on its own (a connection
 //     error or fatal stream error), it defers cancelling handler contexts until active
 //     request-handling goroutines return. If false (default), it cancels them immediately
@@ -61,6 +64,7 @@ type RPCServer struct {
 	stream      io.ReadWriter
 	Handler     Handler
 	closeStream func() error
+	wake        chan struct{} // Capacity 1. Signals that a Run waiting for capacity should recheck.
 	responseBuf []byte
 	// IdleTimeout applies per message. A positive timeout sets one stream read
 	// deadline per message (installed on the message's first underlying read) and
@@ -78,6 +82,7 @@ type RPCServer struct {
 	// bytes when a positive limit is set. Limits near math.MaxInt64 cannot be
 	// allocated for packet transports.
 	MaxMessageSize      int64
+	maxInFlight         atomic.Int64
 	writeMu             sync.Mutex
 	readDeadlineSet     bool
 	writeDeadlineSet    bool
@@ -95,7 +100,7 @@ func NewStreamServer(rw io.ReadWriter, handler Handler) *RPCServer {
 		rw = &datagramStream{Conn: conn}
 	}
 
-	rp := &RPCServer{stream: rw, Handler: handler, Callbacks: Callbacks{OnHandlerPanic: DefaultOnHandlerPanic}}
+	rp := &RPCServer{stream: rw, Handler: handler, wake: make(chan struct{}, 1), Callbacks: Callbacks{OnHandlerPanic: DefaultOnHandlerPanic}}
 	if closer, ok := rw.(io.Closer); ok {
 		rp.closeStream = sync.OnceValue(closer.Close)
 	}
@@ -105,7 +110,67 @@ func NewStreamServer(rw io.ReadWriter, handler Handler) *RPCServer {
 
 // NewPacketServer serves JSON-RPC requests carried in individual datagrams.
 func NewPacketServer(conn net.PacketConn, handler Handler) *RPCServer {
-	return &RPCServer{packet: conn, Handler: handler, Callbacks: Callbacks{OnHandlerPanic: DefaultOnHandlerPanic}}
+	return &RPCServer{packet: conn, Handler: handler, wake: make(chan struct{}, 1), Callbacks: Callbacks{OnHandlerPanic: DefaultOnHandlerPanic}}
+}
+
+// SetMaxInFlight limits how many messages [RPCServer.Run] handles at once. The
+// default, like any nonpositive n, is unlimited. A message counts from its
+// dispatch until its handler has returned, its reply, if any, has been written
+// or has failed to write, and its callbacks have returned. A batch counts as one
+// message.
+//
+// At the limit Run stops reading until a message finishes. It refuses and drops
+// nothing, and the wait does not count toward IdleTimeout. Streams push back on
+// the sender, while on UDP the kernel drops datagrams once the socket buffer is full.
+//
+// SetMaxInFlight may be called before or during Run, for example from a [Binder]
+// or a handler. Raising or removing the limit takes effect at once. Lowering it
+// cancels nothing, and a read already started can still deliver one more message.
+// Run then reads again once fewer than n messages remain.
+//
+// The limit has costs and gaps to weigh when choosing n:
+//   - At the limit Run cannot notice that the peer has gone, and so cancel the
+//     running handlers, until a message finishes. A limit of 1 behaves like
+//     NoRoutines in this respect.
+//   - It bounds messages, not bytes. Requests alone can hold about n times
+//     MaxMessageSize, and nothing bounds them on a stream without a MaxMessageSize.
+//     A batch's elements still run concurrently unless SerialBatch is set.
+//   - It applies to one RPCServer. [Server.ServePacket] runs PacketRoutines of them
+//     on one socket, so the socket's total is n times PacketRoutines.
+//   - Without an IdleTimeout, a stream peer that stops reading replies can hold all
+//     n slots, and Run then reads nothing more from it, until the peer reads again,
+//     its connection fails, or ctx is canceled. With one, blocked writes time out
+//     one after another, and each frees its slot.
+//
+// It has no effect with NoRoutines or behind an [HTTPHandler], which already
+// handle one message at a time.
+func (rp *RPCServer) SetMaxInFlight(n int) {
+	rp.maxInFlight.Store(int64(n))
+	rp.wakeRun()
+}
+
+func (rp *RPCServer) wakeRun() {
+	select {
+	case rp.wake <- struct{}{}:
+	default:
+	}
+}
+
+// awaitCapacity waits while inFlight is at the limit. It reports false once ctx
+// is done.
+func (rp *RPCServer) awaitCapacity(ctx context.Context, inFlight *atomic.Int64) bool {
+	for ctx.Err() == nil {
+		if limit := rp.maxInFlight.Load(); limit <= 0 || inFlight.Load() < limit {
+			return true
+		}
+
+		select {
+		case <-rp.wake:
+		case <-ctx.Done():
+		}
+	}
+
+	return false
 }
 
 func (rp *RPCServer) dispatch(ctx context.Context, req *Request) (res any) {
@@ -289,6 +354,7 @@ func (rp *RPCServer) Run(ctx context.Context) error {
 func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) {
 	var (
 		wg                                sync.WaitGroup
+		inFlight                          atomic.Int64
 		interruptedRead, interruptedWrite bool
 	)
 
@@ -335,9 +401,20 @@ func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) 
 	handle := func(msg message) {
 		if rp.NoRoutines {
 			rp.runMessage(sctx, transportCtx, msg)
-		} else {
-			wg.Go(func() { rp.runMessage(sctx, transportCtx, msg) })
+			return
 		}
+
+		// Count even without a limit, since one can be set while messages are in flight.
+		inFlight.Add(1)
+		wg.Go(func() {
+			// Deferred because a handler can call runtime.Goexit.
+			defer func() {
+				inFlight.Add(-1)
+				rp.wakeRun()
+			}()
+
+			rp.runMessage(sctx, transportCtx, msg)
+		})
 	}
 
 	if err := sctx.Err(); err != nil {
@@ -364,7 +441,7 @@ func (rp *RPCServer) run(ctx context.Context, httpMessage *message) (err error) 
 		next = rp.streamNext(transportCtx)
 	}
 
-	for sctx.Err() == nil {
+	for rp.awaitCapacity(sctx, &inFlight) {
 		msg, err := next()
 
 		// A Read can complete before the interrupt takes effect. Discarding

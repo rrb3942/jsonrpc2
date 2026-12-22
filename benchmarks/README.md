@@ -30,6 +30,10 @@ or datagram, respectively, and process 64 messages per iteration.
 supports closing and setting deadlines. `BenchmarkPacket` runs without an
 idle timeout.
 
+`BenchmarkStreamMaxInFlight` pipelines 2,000 small requests per iteration, each
+handled in its own goroutine, with no limit (`limit=0`) and with
+`SetMaxInFlight(250)`. The legacy harness omits it.
+
 `BenchmarkClient` sends requests over in-memory HTTP and stream transports
 that return fixed responses. It measures single calls and batches for
 `lrn` (`n=1` and `n=1000`) and `cdr` (`n=1` and `n=max`) and reports
