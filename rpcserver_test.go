@@ -913,6 +913,29 @@ func TestRPCServer_Run_StreamContinuesAfterBatchLimit(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Load(), "handler calls for the request after the oversized batch")
 }
 
+func TestRPCServer_Run_BatchLimitRawOmitsWhitespace(t *testing.T) {
+	var (
+		calls  atomic.Int32
+		output bytes.Buffer
+	)
+
+	input := strings.NewReader(reqPingBody + "\n" + twoPingRequests + "\n")
+	rp := NewStreamServer(serverTestStream{input, &output}, countingPingHandler(&calls))
+	rp.MaxBatch = 1
+	rp.NoRoutines = true
+
+	var raws []string
+
+	rp.Callbacks.OnDecodingError = func(_ context.Context, raw json.RawMessage, err error) {
+		assert.ErrorIs(t, err, ErrBatchTooLarge, "OnDecodingError error")
+
+		raws = append(raws, string(raw))
+	}
+
+	require.ErrorIs(t, rp.Run(t.Context()), io.EOF)
+	assert.Equal(t, []string{twoPingRequests}, raws, "OnDecodingError raw for a batch after a newline-terminated message")
+}
+
 func TestRPCServer_Run_BatchLimit_TransportClient(t *testing.T) {
 	var calls atomic.Int32
 

@@ -158,7 +158,7 @@ func (rp *RPCServer) sendResponse(ctx, transportCtx context.Context, resp any, f
 func (rp *RPCServer) runBatch(ctx, transportCtx context.Context, msg message) {
 	if msg.overLimit {
 		rp.sendResponse(ctx, transportCtx, NewResponseError(ErrMessageTooLarge.WithData(batchLimitErrorData)), msg.from)
-		rp.Callbacks.runOnDecodingError(ctx, msg.raw, ErrBatchTooLarge)
+		rp.Callbacks.runOnDecodingError(ctx, bytes.Trim(msg.raw, jsonWhitespace), ErrBatchTooLarge)
 
 		return
 	}
